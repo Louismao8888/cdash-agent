@@ -62,7 +62,16 @@ class Store:
         self.db = sqlite3.connect(str(self.path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        self._migrate()
         self.db.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', '1')")
+        self.db.commit()
+
+    def _migrate(self) -> None:
+        cols = {t: {r["name"] for r in self.db.execute(f"PRAGMA table_info({t})")} for t in ("sessions", "incidents")}
+        if "evidence_version" not in cols["sessions"]:
+            self.db.execute("ALTER TABLE sessions ADD COLUMN evidence_version TEXT")
+        if "conclusion_version" not in cols["incidents"]:
+            self.db.execute("ALTER TABLE incidents ADD COLUMN conclusion_version TEXT")
         self.db.commit()
 
     def _q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
@@ -102,7 +111,8 @@ class Store:
         return inc
 
     def incidents(self, status: str | None = None, limit: int = 50) -> list[dict]:
-        sql = "SELECT id, first_day, last_day, site, build, kind, n_tests, status, title, conclusion FROM incidents"
+        sql = ("SELECT id, first_day, last_day, site, build, kind, n_tests, status, title, conclusion, "
+               "conclusion_version FROM incidents")
         args: tuple = ()
         if status and status != "all":
             sql += " WHERE status=?"
@@ -111,12 +121,12 @@ class Store:
         return [dict(r) for r in self._q(sql, args + (limit,))]
 
     def set_incident_status(self, incident_id: str, status: str, conclusion: str | None = None,
-                            by: str = "agent", reason: str = "") -> bool:
+                            by: str = "agent", reason: str = "", version: str | None = None) -> bool:
         if not self._q("SELECT 1 FROM incidents WHERE id=?", (incident_id,)):
             return False
         if conclusion is not None:
-            self._x("UPDATE incidents SET status=?, conclusion=?, updated_at=? WHERE id=?",
-                    (status, conclusion, now_iso(), incident_id))
+            self._x("UPDATE incidents SET status=?, conclusion=?, conclusion_version=?, updated_at=? WHERE id=?",
+                    (status, conclusion, version, now_iso(), incident_id))
         else:
             self._x("UPDATE incidents SET status=?, updated_at=? WHERE id=?", (status, now_iso(), incident_id))
         self._x("INSERT INTO decisions (incident_id, action_id, decision, reason, by, at) VALUES (?,?,?,?,?,?)",
@@ -166,8 +176,9 @@ class Store:
     def start_session(self, profile: str) -> int:
         return self._x("INSERT INTO sessions (started_at, profile) VALUES (?,?)", (now_iso(), profile))
 
-    def save_session_summary(self, session_id: int, summary: str) -> None:
-        self._x("UPDATE sessions SET summary=?, ended_at=? WHERE id=?", (summary, now_iso(), session_id))
+    def save_session_summary(self, session_id: int, summary: str, version: str | None = None) -> None:
+        self._x("UPDATE sessions SET summary=?, ended_at=?, evidence_version=? WHERE id=?",
+                (summary, now_iso(), version, session_id))
 
     def last_session_summary(self, before_id: int | None = None) -> dict | None:
         sql = "SELECT * FROM sessions WHERE summary IS NOT NULL AND summary != ''"

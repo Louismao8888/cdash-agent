@@ -34,8 +34,9 @@ def _user_turn_starts(messages: list[dict]) -> list[int]:
 
 class SessionMemory:
     def __init__(self, store: Store, router=None, session_id: int | None = None, max_tokens: int = 60000,
-                 keep_turns: int = 3):
+                 keep_turns: int = 3, version: str | None = None):
         self.store, self.router, self.session_id = store, router, session_id
+        self.version = version
         self.max_tokens, self.keep_turns = max_tokens, keep_turns
         self.summary = ""  # summary of turns dropped from this session's history
 
@@ -45,12 +46,20 @@ class SessionMemory:
         lines = []
         prev = self.store.last_session_summary(before_id=self.session_id)
         if prev:
-            lines.append(f"Previous session ({prev['started_at'][:16]} UTC) summary:\n{prev['summary']}")
+            tag = "written by the summarizer model, unverified"
+            if self.version and prev.get("evidence_version") != self.version:
+                tag += (f"; STALE: produced with evidence version {prev.get('evidence_version') or 'unknown'}, "
+                        f"current is {self.version}")
+            lines.append(f"Previous session ({prev['started_at'][:16]} UTC) summary ({tag}). Use it only to know what "
+                         f"was discussed; ids, numbers and file counts in it may be wrong, re-check them with tools:\n"
+                         f"{prev['summary']}")
         incs = [i for i in self.store.incidents(limit=40) if i["status"] != "dismissed"][:max_incidents]
         if incs:
             lines.append("Known incidents (from earlier scans; status / conclusion):")
             for i in incs:
                 c = f" -- {i['conclusion'][:200]}" if i.get("conclusion") else ""
+                if c and self.version and i.get("conclusion_version") != self.version:
+                    c += " [STALE conclusion: recorded under an older evidence version; re-investigate]"
                 lines.append(f"- {i['id']} [{i['status']}] {i['title']}{c}")
         notes = self.store.notes(limit=10)
         if notes:
@@ -115,5 +124,5 @@ class SessionMemory:
         summary = self._summarize(messages)
         if self.summary:
             summary = self.summary + "\n" + summary
-        self.store.save_session_summary(self.session_id, summary)
+        self.store.save_session_summary(self.session_id, summary, self.version)
         return summary

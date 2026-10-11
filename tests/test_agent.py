@@ -153,3 +153,70 @@ def test_session_summary_persists(store, fake_llm):
     mem.end_session([{"role": "user", "content": "what broke on 10-07?"}])
     nxt = SessionMemory(store, None, store.start_session("free"))
     assert "I261007-151b58" in nxt.digest()
+
+
+# ---- code mode ------------------------------------------------------------------------
+
+from conftest import needs_repos  # noqa: E402
+
+DIFF_ARGS = {"repo": "albany", "commit": "b4846c149", "base": "d0b0c46dd",
+             "path": "src/landIce/evaluators/LandIce_w_Resid_Def.hpp"}
+
+
+@needs_repos
+def test_code_mode_forces_show_diff(ds, store, repos, fake_llm):
+    client = fake_llm([("text", "It is PR #1222."),                 # answers without code: rejected
+                       ("tools", [("show_diff", DIFF_ARGS)]),        # forced show_diff round
+                       ("text", "w_Resid changed the residual; cause is PR #1222.")])
+    agent = make_agent(ds, store, repos, client)
+    out = agent.ask("why?", require_code=True)
+    assert client.calls[1]["tool_choice"] == {"type": "function", "function": {"name": "show_diff"}}
+    assert "CODE MODE" in client.calls[0]["messages"][0]["content"]
+    assert "[code mode] Code read for this answer:" in out and "LandIce_w_Resid_Def.hpp" in out
+    assert any(m["role"] == "tool" and m["content"].startswith("diff ") for m in agent.messages)
+
+
+def test_code_mode_warns_when_model_never_reads_code(ds, store, repos, fake_llm):
+    client = fake_llm([("text", "a"), ("text", "b"), ("text", "c")])
+    out = make_agent(ds, store, repos, client).ask("why?", require_code=True)
+    assert len(client.calls) == 3 and "did not read any code diff" in out
+
+
+def test_normal_mode_does_not_nudge(ds, store, repos, fake_llm):
+    client = fake_llm([("text", "a")])
+    assert make_agent(ds, store, repos, client).ask("why?") == "a"
+    assert "CODE MODE" not in client.calls[0]["messages"][0]["content"]
+
+
+# ---- stale evidence ---------------------------------------------------------------------
+
+def test_tool_results_expire_when_evidence_version_changes(ds, store, repos, fake_llm):
+    client = fake_llm([("tools", [("list_incidents", {})]), ("text", "x"), ("text", "y")])
+    agent = make_agent(ds, store, repos, client)
+    agent.ask("q1")
+    agent.version = "p99.i99"                                # e.g. parser/investigate logic changed
+    agent.ask("q2")
+    tool_msg = next(m for m in agent.messages if m["role"] == "tool")
+    assert tool_msg["content"].startswith("[expired") and "p99.i99" in tool_msg["content"]
+
+
+def test_repeated_call_in_a_later_question_supersedes_the_old_result(ds, store, repos, fake_llm):
+    call = ("tools", [("list_builds", {"site": "blake"})])
+    agent = make_agent(ds, store, repos, fake_llm([call, ("text", "x"), call, ("text", "y")]))
+    agent.ask("q1")
+    agent.ask("q2")
+    tools = [m["content"] for m in agent.messages if m["role"] == "tool"]
+    assert tools[0].startswith("[superseded") and not tools[1].startswith("[superseded")
+
+
+def test_persistent_memory_marks_stale_and_unverified(store):
+    old = store.start_session("free")
+    store.save_session_summary(old, "- test 520334456 Response 1 Flux", version="p1.i1")
+    store.upsert_incident({"id": "I261007-y", "day": "2026-10-07", "site": "s", "build": "b", "kind": "numerical",
+                           "ranges": {}, "n_tests": 1, "title": "t", "transitions": []})
+    store.set_incident_status("I261007-y", "explained", "PR #1222", version="p1.i1")
+    d = SessionMemory(store, None, store.start_session("free"), version="p2.i2").digest()
+    assert "unverified" in d and "STALE" in d and "re-check them with tools" in d
+    assert "STALE conclusion" in d
+    fresh = SessionMemory(store, None, store.start_session("free"), version="p1.i1").digest()
+    assert "STALE" not in fresh and "unverified" in fresh

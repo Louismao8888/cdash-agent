@@ -16,6 +16,7 @@ REPL commands (the ones marked * run without any LLM call):
     /incidents [STATUS]* stored incidents (open | explained | needs-human | dismissed | all)
     /incident ID      * one incident in full
     /investigate ID   * commits/PRs/files behind an incident
+    /code QUESTION      ask, but the model must read the code change (show_diff) before answering
     /dismiss ID REASON* mark an incident as not worth action
     /remember TEXT    * save a note for future sessions;   /notes [WORDS] * search notes
     /pending          * actions proposed by the model;     /approve N, /reject N [REASON]
@@ -95,6 +96,17 @@ General:
 - Reply in the same language as the user. Keep answers concise; use small tables when listing.
 """
 
+CODE_MODE = """
+CODE MODE is on for this question: the user requires that you read the actual code change. Before your final
+answer you must call show_diff at least once on the most relevant source file of the top suspect (the diff
+excerpt in investigate's result names candidate files). Quote or paraphrase the specific changed lines you rely
+on, with file names. Do not answer from PR descriptions alone.
+"""
+CODE_NUDGE = ("[code mode] You have not read any code diff yet. Call show_diff now on the most relevant source file "
+              "of the top suspect (repo, commit and path from the investigate result), then answer.")
+# Tools whose output is derived evidence: their results in the history expire when the evidence version changes.
+EVIDENCE_TOOLS = {"new_failures", "get_incident", "get_transition", "investigate", "test_definition", "list_incidents"}
+
 FINAL_ROUND_PROMPT = ("Tool budget for this question is used up. Do not call any tools and do not write "
                       "<tool_call> markup. Write the final answer now from the tool results above, and say "
                       "briefly what you could not check.")
@@ -104,7 +116,9 @@ class Agent:
     def __init__(self, ds: DayStore, day: date, router: ModelRouter, store: Store, repos: Repos,
                  perf: PerfData | None = None, memory: SessionMemory | None = None, lookback: int = 7):
         self.ds, self.router, self.store = ds, router, store
-        self.memory = memory or SessionMemory(store, router, router.session_id)
+        self.version = inv.evidence_version()
+        self.memory = memory or SessionMemory(store, router, router.session_id, version=self.version)
+
         self.state = {"ds": ds, "store": store, "repos": repos, "perf": perf, "router": router,
                       "date": day, "day": ds.day(day), "lookback": lookback}
         tools = make_tools(self.state) + make_triage_tools(self.state)
@@ -181,28 +195,57 @@ class Agent:
         self.store.decide_action(action_id, "approved", result)
         return f"Action #{action_id} executed:\n{result}"
 
-    def ask(self, question: str, on_tool_call=None) -> str:
+    def _expire_stale(self) -> int:
+        """Replace tool results produced under another evidence version with a short 'expired' stub."""
+        n = 0
+        for i, m in enumerate(self.messages):
+            meta = m.get("_meta")  # private bookkeeping; stripped before messages are sent (see _api)
+            if (m["role"] == "tool" and meta and meta["name"] in EVIDENCE_TOOLS and meta["version"] != self.version
+                    and not m["content"].startswith("[expired")):
+                self.messages[i] = {**m, "content": f"[expired: produced by {meta['name']} under evidence version "
+                                                    f"{meta['version']}, current is {self.version}; call it again]"}
+                n += 1
+        return n
+
+    def _supersede(self, name: str, key: str) -> None:
+        """An older result of the same call (e.g. investigate before refresh=True) is replaced by a pointer.
+        Called before the new result is appended."""
+        for i, m in enumerate(self.messages):
+            meta = m.get("_meta")
+            if (m["role"] == "tool" and meta and meta["name"] == name and meta["key"] == key
+                    and not m["content"].startswith(("[superseded", "[expired"))):
+                self.messages[i] = {**m, "content": f"[superseded: a newer result of this {name} call is further below]"}
+
+    def ask(self, question: str, on_tool_call=None, require_code: bool = False) -> str:
         start = len(self.messages)
         try:
-            return self._ask(question, on_tool_call)
+            return self._ask(question, on_tool_call, require_code)
         except BaseException:
             # Drop the partial turn (e.g. tool_calls without results) so the next question starts clean.
             del self.messages[start:]
             raise
 
-    def _ask(self, question: str, on_tool_call=None) -> str:
+    def _ask(self, question: str, on_tool_call=None, require_code: bool = False) -> str:
+        self._expire_stale()
         self.messages = self.memory.compact(self.messages)
         self.messages.append({"role": "user", "content": question})
         seen_calls: set[tuple[str, str]] = set()
+        code_reads: list[str] = []      # successful show_diff calls in this question
+        nudges, force_diff = 0, False
         for step in range(MAX_STEPS):
             final_round = step == MAX_STEPS - 1
-            messages = [self.system_message(), *self.messages]
+            sys_msg = self.system_message()
+            if require_code:
+                sys_msg = {**sys_msg, "content": sys_msg["content"] + CODE_MODE}
+            messages = [sys_msg, *({k: v for k, v in m.items() if not k.startswith("_")} for m in self.messages)]
             if final_round:
                 messages.append({"role": "user", "content": FINAL_ROUND_PROMPT})
             # Tools stay defined on the last round (Anthropic rejects tool calls in the history otherwise),
             # but tool_choice="none" asks for text, and any tool calls are discarded unexecuted.
-            res = self.router.chat("orchestrator", messages, tools=self.tool_specs,
-                                   tool_choice="none" if final_round else "auto")
+            choice = "none" if final_round else (
+                {"type": "function", "function": {"name": "show_diff"}} if force_diff else "auto")
+            force_diff = False
+            res = self.router.chat("orchestrator", messages, tools=self.tool_specs, tool_choice=choice)
             if final_round and res.tool_calls:
                 res.message.pop("tool_calls", None)
                 res.tool_calls = []
@@ -214,10 +257,20 @@ class Agent:
                     text = text.split("<tool_call>")[0].strip() or (
                         "(The model kept requesting tools instead of answering. Try a narrower question, "
                         "or another profile.)")
+                if require_code and not code_reads and not final_round and nudges < 2:
+                    # Code mode: an answer without reading code is not accepted; ask again, forcing show_diff once.
+                    nudges += 1
+                    force_diff = nudges == 1
+                    self.messages.append({"role": "user", "content": CODE_NUDGE})
+                    continue
                 if res.finish_reason == "length":
                     text += "\n\n(Answer cut off at max_tokens.)"
                 elif res.finish_reason == "content_filter":
                     text = text or "(The model declined to answer this request.)"
+                if require_code:
+                    text += ("\n\n[code mode] Code read for this answer: " + "; ".join(code_reads) if code_reads else
+                             "\n\n[code mode] WARNING: the model did not read any code diff; treat the cause as "
+                             "inferred from PR descriptions only.")
                 return text or "(no text in response)"
             for tc in res.tool_calls:
                 fn = tc["function"]
@@ -231,8 +284,21 @@ class Agent:
                 else:
                     seen_calls.add(key)
                     result = self._run_tool(fn["name"], fn.get("arguments") or "{}")
-                self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
+                    if fn["name"] == "show_diff" and result.startswith("diff "):
+                        code_reads.append(result.splitlines()[0][len("diff "):]
+                                          + _path_of(fn.get("arguments")))
+                self._supersede(fn["name"], key[1])
+                self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result,
+                                      "_meta": {"name": fn["name"], "key": key[1], "version": self.version}})
         return f"(Stopped after {MAX_STEPS} tool-call rounds without a final answer.)"
+
+
+def _path_of(arguments: str | None) -> str:
+    try:
+        path = json.loads(arguments or "{}").get("path")
+    except (json.JSONDecodeError, AttributeError):
+        path = None
+    return f" {path}" if path else " (whole commit)"
 
 
 def parse_date(s: str) -> date:
@@ -304,6 +370,7 @@ def main(argv=None) -> int:
     p.add_argument("--triage", action="store_true", help="print the deterministic triage report for --date and exit")
     p.add_argument("--judge", action="store_true", help="with --triage: also rate top PRs with the sub-call model")
     p.add_argument("-q", "--question", help="ask one question and exit")
+    p.add_argument("--code", action="store_true", help="with -q: require the model to read code diffs (show_diff)")
     args = p.parse_args(argv)
     load_dotenv()
 
@@ -347,10 +414,10 @@ def main(argv=None) -> int:
             shown = arguments
         print(f"  \033[2m-> {name}({shown})\033[0m", flush=True)
 
-    def answer(q: str) -> None:
+    def answer(q: str, require_code: bool = False) -> None:
         before = router.snapshot_totals()
         try:
-            print("\n" + agent.ask(q, on_tool_call=show_tool) + "\n")
+            print("\n" + agent.ask(q, on_tool_call=show_tool, require_code=require_code) + "\n")
         except BudgetExceeded as exc:
             print(f"Budget limit: {exc}")
         except KeyboardInterrupt:
@@ -387,7 +454,7 @@ def main(argv=None) -> int:
         return 0
 
     if args.question:
-        answer(args.question)
+        answer(args.question, require_code=args.code)
         return finish()
 
     spec = router.spec("orchestrator")
@@ -454,6 +521,11 @@ def main(argv=None) -> int:
             elif cmd == "/profile":
                 for role, s in router.specs.items():
                     print(f"{role:12} {s.id}  fallbacks={s.fallbacks}  {'free' if s.free else 'paid'}")
+            elif cmd == "/code":
+                if rest:
+                    answer(rest, require_code=True)
+                else:
+                    print("Usage: /code QUESTION   (the model must read code diffs with show_diff before answering)")
             elif cmd.startswith("/"):
                 print(f"Unknown command {cmd}; see python agent.py --help")
             else:

@@ -12,7 +12,7 @@ export OPENROUTER_API_KEY=sk-or-v1-...      # 不要写进代码或提交到仓�
 
 - `GITHUB_TOKEN`：放在环境变量或项目根目录的 `.env`（已 gitignore）里，格式 `GITHUB_TOKEN=github_pat_...`。只需要读公开仓库的权限，API 限额从 60 次/小时提到 5000 次/小时。没有 token 也能用，PR 归属会退回本地匹配。
 - **不调用任何模型的分诊报告**：`.venv/bin/python agent.py --triage --date 2026-10-07`（加 `--judge` 会用便宜的子调用模型给嫌疑 PR 打分）。
-- 单次提问：`.venv/bin/python agent.py --date 2026-10-07 -q "10-07 新坏了哪些测试？是哪个改动导致的？"`
+- 单次提问：`.venv/bin/python agent.py --date 2026-10-07 -q "10-07 新坏了哪些测试？是哪个改动导致的？"`（加 `--code` 等同于 `/code`）
 - 离线：`--offline` 只用本地缓存，不访问 CDash / GitHub，也不会覆盖缓存。
 - 测试：`.venv/bin/pip install -r requirements-dev.txt && .venv/bin/pytest -q tests`（离线，用 `tests/fixtures` 里裁剪过的真实数据；需要 git 仓库的测试在没有 `data/repos` 时自动跳过）。
 
@@ -23,6 +23,7 @@ export OPENROUTER_API_KEY=sk-or-v1-...      # 不要写进代码或提交到仓�
 | 命令 | 作用 |
 |---|---|
 | `/new [DATE]` * | 当天新出现的失败，按事件（incident）分组 |
+| `/code 问题` | 提问，但模型必须先用 `show_diff` 读代码改动才能回答：不读就追问一次并强制调用 `show_diff`；还不读，就在回答末尾标出警告。回答末尾列出实际读过的 diff |
 | `/incidents [STATUS]` * | 已保存的事件（open / explained / needs-human / dismissed / all） |
 | `/incident ID` * | 一个事件的全部细节 |
 | `/investigate ID` * | 这个事件背后的 commit / PR / 文件证据 |
@@ -55,6 +56,10 @@ export OPENROUTER_API_KEY=sk-or-v1-...      # 不要写进代码或提交到仓�
 1. **会话记忆**：每一步都把对话历史发给模型。超过预算（约 6 万 token）时，较早的工具结果换成短占位；还不够就让 summarizer 把最早的几轮压成摘要放进 system prompt，再从历史里删掉。
 2. **持久记忆**（`data/agent.db`）：事件及其状态/结论、人的决定、笔记、上一次会话的摘要。每次会话开始时把摘要放进 system prompt，所以新会话知道之前查到了什么、决定了什么；同一个 commit 范围的调查结果会被缓存复用。
 3. **笔记**：模型可以调用 `remember` / `recall`，用户可以用 `/remember` / `/notes`。
+
+**旧证据与过期**：证据版本 = `failparse.PARSER_VERSION` + `investigate.INVESTIGATE_VERSION`（例如 `p2.i2`）。
+- 会话内：派生证据类工具（`investigate`、`get_incident` 等）的结果会记下产生时的版本，版本变化时在历史里替换成 `[expired ...]`；同一个调用在后面的问题里再次执行时，旧结果替换成 `[superseded ...]`。
+- 持久记忆：会话摘要和事件结论都记下版本，版本不一致时在 system prompt 里标为 STALE。会话摘要由 summarizer 模型写成，可能有错（曾经编造过测试 id），所以一律标注"未经核实，id 和数字要用工具重新核对"。
 
 ## 结构
 

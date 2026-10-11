@@ -282,7 +282,7 @@ def make_triage_tools(state: dict) -> list[Tool]:
             return 'status must be "explained", "needs-human" or "open" ("dismissed" is for the user only).'
         if incident(incident_id) is None:
             return f"No incident {incident_id}."
-        store.set_incident_status(incident_id, status, conclusion, by="agent")
+        store.set_incident_status(incident_id, status, conclusion, by="agent", version=inv.evidence_version())
         return f"Recorded {status} for {incident_id}."
 
     @tool(level="memory")

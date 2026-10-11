@@ -25,6 +25,16 @@ from regress import range_key
 from repos import Commit, GitError, Repos
 
 INVESTIGATE_VERSION = 2   # bump when the evidence format/logic changes: invalidates cached investigations
+
+
+def evidence_version() -> str:
+    """Version of everything the triage evidence is derived from (parsing + investigation logic). Tool results,
+    session summaries and conclusions produced under another version are marked stale."""
+    import failparse
+
+    return f"p{failparse.PARSER_VERSION}.i{INVESTIGATE_VERSION}"
+
+
 MAX_PR_DETAILS = 8          # PRs fetched in full (title/body/labels/files) per range
 MAX_FILES_PER_PR = 25
 NON_SOURCE = re.compile(r"(^|/)(test|tests|unit-test|unit_tests|doc|docs|examples?|cmake|\.github|\.gitlab|"
