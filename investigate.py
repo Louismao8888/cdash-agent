@@ -24,6 +24,7 @@ from history import DayStore, Run
 from regress import range_key
 from repos import Commit, GitError, Repos
 
+INVESTIGATE_VERSION = 2   # bump when the evidence format/logic changes: invalidates cached investigations
 MAX_PR_DETAILS = 8          # PRs fetched in full (title/body/labels/files) per range
 MAX_FILES_PER_PR = 25
 NON_SOURCE = re.compile(r"(^|/)(test|tests|unit-test|unit_tests|doc|docs|examples?|cmake|\.github|\.gitlab|"
@@ -175,7 +176,9 @@ def _range_evidence(repos: Repos, name: str, base: str | None, head: str | None,
                 changed = "\n".join(ln for ln in diff[:400000].splitlines() if ln[:1] in "+-")
                 hit_ids = [i for i in build_errors["identifiers"] if re.search(rf"\b{re.escape(i)}\b", changed)]
             sig["matches_build_errors"] = {"files": hit_files, "identifiers": hit_ids}
+        oldest = u["commits"][-1]
         unit = {"pr": u["pr"], "pr_source": u["pr_source"], "_all_paths": paths,
+                "_base": oldest.parents[0] if oldest.parents else b, "_head": u["commits"][0].sha,
                 "commits": [{"sha": c.short, "subject": c.subject, "author": c.author, "date": c.commit_date}
                             for c in u["commits"]],
                 "files": files[:MAX_FILES_PER_PR], "n_files": len(files), "signals": sig}
@@ -223,9 +226,80 @@ def _range_evidence(repos: Repos, name: str, base: str | None, head: str | None,
             unit["signals"]["keywords"] = kw
             unit["score"] = _score(name, unit)
     out_units.sort(key=lambda u: -u["score"])
+    top = next((u for u in out_units if u["signals"].get("source_files", 0) > 0 and u["score"] > 0), None)
+    if top is not None:
+        top["diff_excerpt"] = _diff_excerpt(repo, name, top, area, enabled)
+    for u in out_units:
+        u.pop("_base", None)
+        u.pop("_head", None)
     ev["units"] = out_units
     ev["status"] = "changed"
     return ev
+
+
+def _diff_excerpt(repo, name: str, unit: dict, area: list[str], enabled: set[str] | None,
+                  max_files: int = 4, per_file: int = 1300, total: int = 4500) -> dict:
+    """The actual code change of the top suspect, so the evidence contains code and not only metadata.
+    Files are chosen deterministically: source files in the tests' code area first (Albany: evaluators and
+    problems before the rest), or in enabled Trilinos packages' src/ directories."""
+    paths = [p for st, p in unit["files"] if not NON_SOURCE.search(p) and st != "D"]
+
+    def rank(p: str) -> tuple:
+        if name == "albany":
+            in_area = any(p.startswith(a) for a in area)
+            return (not in_area, "/evaluators/" not in p and "/problems/" not in p, p)
+        pkg = _trilinos_package(p)
+        on = enabled is None or (pkg and any(e.startswith(pkg) or pkg.startswith(e) for e in enabled))
+        return (not on, "/src/" not in p, p)
+
+    # Prefer implementation files with the most added code (not comments or deletions): that is where
+    # behaviour changes; declarations and dead-code removal rank lower.
+    diffs = {}
+    for p in sorted(paths, key=rank)[:20]:
+        try:
+            diffs[p] = repo.diff(unit["_base"], unit["_head"], [p], context=2, ignore_space=True)
+        except GitError:
+            continue
+
+    def added_code(d: str) -> int:
+        return sum(1 for ln in d.splitlines() if ln.startswith("+") and not ln.startswith("+++")
+                   and ln[1:].strip() and not ln[1:].strip().startswith(("//", "/*", "*", "#")))
+
+    is_impl = lambda p: p.endswith(("_Def.hpp", ".cpp", ".cc", ".cxx"))  # noqa: E731
+    chosen = sorted(diffs, key=lambda p: (rank(p)[0], not is_impl(p), -added_code(diffs[p]), p))[:max_files]
+    parts, used = [], 0
+    for p in chosen:
+        d = diffs[p]
+        lines = [ln for ln in d.splitlines() if not ln.startswith(("diff --git", "index "))]
+        header = [ln for ln in lines[:2] if ln.startswith(("---", "+++"))]
+        hunks, cur = [], None
+        for ln in lines[len(header):]:
+            if ln.startswith("@@"):
+                cur = [ln]
+                hunks.append(cur)
+            elif cur is not None:
+                cur.append(ln)
+        # keep the hunks that add the most code, shown in file order
+        order = sorted(range(len(hunks)), key=lambda i: -added_code("\n".join(hunks[i])))
+        keep, size = set(), sum(len(h) + 1 for h in header)
+        for i in order:
+            n = sum(len(x) + 1 for x in hunks[i])
+            if keep and size + n > per_file:
+                continue
+            keep.add(i)
+            size += n
+        body = "\n".join(header + [x for i in sorted(keep) for x in hunks[i]])
+        if len(body) > per_file:
+            body = body[:per_file]
+        if len(keep) < len(hunks):
+            body += f"\n... [{len(hunks) - len(keep)} more hunks in this file; show_diff for all]"
+        if used + len(body) > total:
+            break
+        parts.append(body)
+        used += len(body)
+    return {"files": chosen[:len(parts)], "of_source_files": len(paths), "text": "\n".join(parts),
+            "note": "whitespace-only changes ignored",
+            "range": f"{unit['_base'][:11]}..{unit['_head'][:11]}"}
 
 
 def _excerpt(text: str, n: int = 900) -> str:
@@ -294,7 +368,8 @@ def investigate(inc: dict, ds: DayStore, repos: Repos, store=None, use_api: bool
     ff = Run.from_dict(first["first_fail"])
     area = _area_for(ff)
     berr = _build_errors(ds, inc) if inc["kind"] == "build_broken" else {}
-    rk = range_key({k: v for k, v in ranges.items() if k != "ali-perf-tests"}) + f"|area:{','.join(area)}"
+    rk = (f"v{INVESTIGATE_VERSION}|" + range_key({k: v for k, v in ranges.items() if k != "ali-perf-tests"})
+          + f"|area:{','.join(area)}")
     if berr:
         rk += "|errors:" + ",".join(berr["identifiers"][:20] + berr["files"][:20])
     cached = store.get_investigation(rk) if (store and not refresh) else None
@@ -459,6 +534,11 @@ def render(ev: dict, max_units: int = 6) -> str:
                 lines.append("    description: " + u["body"].replace("\n", " ")[:500])
             lines.append("    files: " + ", ".join(p for _, p in u["files"][:10])
                          + (f" ... (+{u['n_files'] - 10})" if u["n_files"] > 10 else ""))
+            dx = u.get("diff_excerpt")
+            if dx and dx.get("text"):
+                lines.append(f"    code diff excerpt of the top suspect ({len(dx['files'])} of {dx['of_source_files']} "
+                             f"source files, {dx['range']}; use show_diff for more):")
+                lines += ["      " + ln for ln in dx["text"].splitlines()]
         if len(r["units"]) > max_units:
             lines.append(f"- ... {len(r['units']) - max_units} more units with lower scores: "
                          + "; ".join(f"#{u['pr']} {u.get('title', '')[:50]}" for u in r["units"][max_units:max_units + 8]))

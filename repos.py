@@ -223,8 +223,9 @@ class LocalRepo:
             return []
         return self.changed_files(c.parents[0], c.sha)
 
-    def diff(self, base: str, head: str, paths: list[str] | None = None, context: int = 3) -> str:
-        args = ["diff", f"-U{context}", "--no-renames", base, head]
+    def diff(self, base: str, head: str, paths: list[str] | None = None, context: int = 3,
+             ignore_space: bool = False) -> str:
+        args = ["diff", f"-U{context}", "--no-renames"] + (["-w"] if ignore_space else []) + [base, head]
         if paths:
             args += ["--", *paths]
         return self.git(*args, timeout=900)

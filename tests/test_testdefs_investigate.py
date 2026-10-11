@@ -83,3 +83,16 @@ def test_perf_tests_window_checked_without_code_change(ds, repos, store):
     assert ev["code"]["albany"]["status"] == "unchanged" and ev["code"]["trilinos"]["status"] == "unchanged"
     assert ev["perf_tests"]["status"] in ("changed", "unchanged")
     assert "ali-perf-tests" in ev["summary"][0]
+
+
+@needs_repos
+def test_investigation_contains_code_and_is_versioned(ds, repos, store):
+    incs = regress.group(regress.detect(ds, date(2026, 10, 7)))
+    inc = next(i for i in incs if i["site"] == "blake.sandia.gov" and i["kind"] == "numerical")
+    ev = investigate.investigate(inc, ds, repos, store, use_api=False)
+    dx = ev["code"]["albany"]["units"][0]["diff_excerpt"]
+    assert dx["files"] and all(f.startswith("src/landIce/") for f in dx["files"])
+    assert "@@" in dx["text"]
+    keys = [r["range_key"] for r in store._q("SELECT range_key FROM investigations")]
+    assert keys and all(k.startswith(f"v{investigate.INVESTIGATE_VERSION}|") for k in keys)
+    assert "code diff excerpt of the top suspect" in investigate.render(ev)

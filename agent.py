@@ -74,7 +74,11 @@ How to work on "what broke / why / which commit":
 1. new_failures(day) -> incidents (tests that went PASSED->FAILED together for the same reason).
 2. get_incident(id) for values, tolerances, last passing value, commit pair, later-day stability.
 3. investigate(id) for the commits/PRs/files in each repository between the two runs and their signals.
-4. Check the top suspects with pr_details / show_diff / test_definition before concluding.
+4. Check the top suspects with pr_details / show_diff / test_definition before concluding. For a numerical
+incident you MUST read code before naming a root cause: the diff excerpt that investigate includes, and at
+least one show_diff call on the top suspect's most relevant source file. Say which files and lines you read.
+If you did not read the code, say the cause is "inferred from the PR description" instead of stating it.
+Distinguish facts from the evidence (commits, files, values) from your interpretation of the physics.
 5. Reason explicitly: if no code changed, it is environment/infrastructure; if values are identical on later \
 days while one repository kept changing, that repository is ruled out; a PR that intentionally changes \
 equations and updates other tests' reference values suggests an intended numerical change.
