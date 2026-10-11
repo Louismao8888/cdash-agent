@@ -137,6 +137,7 @@ def make_triage_tools(state: dict) -> list[Tool]:
         text = inv.render(ev)
         if judge and state.get("router") is not None:
             js = inv.judge(ev, state["repos"], state["router"])
+            state.setdefault("judgements", []).extend(js)   # shown to the user under the answer (agent.py)
             text += "\n\nSub-call judgements (cheap model, verify against the evidence above):\n" + "\n".join(
                 f"- {j['repo']} PR #{j['pr']} {j['title']}: {j['judgement']}" for j in js)
         return clip(text, 17000)  # evidence incl. a ~4.5k diff excerpt; ~4k tokens
@@ -291,21 +292,22 @@ def make_triage_tools(state: dict) -> list[Tool]:
 
     @tool(level="memory")
     def record_conclusion(incident_id: str, status: str, conclusion: str) -> str:
-        """Store your conclusion about an incident so later sessions and the user see it. This only writes the
-        agent's own notes; it changes nothing in any repository.
+        """Store your proposed conclusion about an incident so later sessions and the user see it. This only writes
+        the agent's own notes; it changes nothing in any repository. Only the user can mark an incident explained or
+        dismissed (REPL /resolve, /dismiss). Still give the full analysis in your answer.
 
         Args:
             incident_id: Incident id.
-            status: "explained" (cause identified with evidence), "needs-human" (ambiguous / needs a decision,
-                e.g. whether to update reference values) or "open".
-            conclusion: One to three sentences with the cause and its evidence (commit/PR ids).
+            status: "needs-human" (your proposed cause, waiting for a human decision) or "open".
+            conclusion: One to three sentences with the proposed cause and its evidence (commit/PR ids).
         """
-        if status not in ("explained", "needs-human", "open"):
-            return 'status must be "explained", "needs-human" or "open" ("dismissed" is for the user only).'
+        if status not in ("needs-human", "open"):
+            return ('status must be "needs-human" or "open". Only the user can mark an incident "explained" or '
+                    '"dismissed" (REPL /resolve or /dismiss).')
         if incident(incident_id) is None:
             return f"No incident {incident_id}."
         store.set_incident_status(incident_id, status, conclusion, by="agent", version=inv.evidence_version())
-        return f"Recorded {status} for {incident_id}."
+        return f"Recorded {status} for {incident_id} (proposed conclusion; the user confirms with /resolve)."
 
     @tool(level="memory")
     def remember(note: str, ref: str | None = None) -> str:

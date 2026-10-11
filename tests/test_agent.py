@@ -165,11 +165,15 @@ DIFF_ARGS = {"repo": "albany", "commit": "b4846c149", "base": "d0b0c46dd",
 
 @needs_repos
 def test_code_mode_forces_show_diff(ds, store, repos, fake_llm):
+    long_answer = ("Proposed cause: Albany PR #1222. In LandIce_w_Resid_Def.hpp the residual now adds "
+                   "tau*divU*wGradBF (upwind from the bed). " + "Evidence and interpretation follow. " * 20)
     client = fake_llm([("text", "It is PR #1222."),                 # answers without code: rejected
                        ("tools", [("show_diff", DIFF_ARGS)]),        # forced show_diff round
-                       ("text", "w_Resid changed the residual; cause is PR #1222.")])
+                       ("text", "Recorded."),                        # too short after reading code: rejected
+                       ("text", long_answer)])
     agent = make_agent(ds, store, repos, client)
     out = agent.ask("why?", require_code=True)
+    assert any(m["role"] == "user" and "not a complete answer" in (m["content"] or "") for m in agent.messages)
     assert client.calls[1]["tool_choice"] == {"type": "function", "function": {"name": "show_diff"}}
     assert "CODE MODE" in client.calls[0]["messages"][0]["content"]
     assert "[code mode] Code read for this answer:" in out and "LandIce_w_Resid_Def.hpp" in out
@@ -240,3 +244,28 @@ def _blake_incident(ds, store):
     inc = next(i for i in incs if i["site"] == "blake.sandia.gov" and i["kind"] == "numerical")
     store.upsert_incident(inc)
     return inc["id"]
+
+
+
+def test_agent_cannot_mark_incident_explained(ds, store, repos, fake_llm):
+    agent = make_agent(ds, store, repos, fake_llm([]))
+    iid = _blake_incident(ds, store)
+    out = agent.tools["record_conclusion"].fn(incident_id=iid, status="explained", conclusion="x")
+    assert "Only the user" in out and store.incident(iid)["status"] == "open"
+    agent.tools["record_conclusion"].fn(incident_id=iid, status="needs-human", conclusion="PR #1222")
+    assert store.incident(iid)["status"] == "needs-human"
+
+
+def test_judgements_are_shown_under_the_answer(ds, store, repos, fake_llm):
+    client = fake_llm([("tools", [("list_incidents", {})]), ("text", "done")])
+    agent = make_agent(ds, store, repos, client)
+    orig = agent.tools["list_incidents"].fn
+
+    def fake_tool(**kw):  # stands in for investigate(judge=True)
+        agent.state["judgements"].append({"repo": "albany", "pr": 1222, "title": "t",
+                                          "judgement": {"relevance": "high", "intended_numerical_change": True,
+                                                        "mechanism": "m", "evidence": []}})
+        return orig(**kw)
+    agent.tools["list_incidents"].fn = fake_tool
+    out = agent.ask("q")
+    assert "[sub-call judgements" in out and "PR #1222" in out and "relevance high" in out

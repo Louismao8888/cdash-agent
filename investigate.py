@@ -24,7 +24,7 @@ from history import DayStore, Run
 from regress import range_key
 from repos import Commit, GitError, Repos
 
-INVESTIGATE_VERSION = 3   # bump when the evidence format/logic changes: invalidates cached investigations
+INVESTIGATE_VERSION = 4   # bump when the evidence format/logic changes: invalidates cached investigations
 
 
 def evidence_version() -> str:
@@ -515,7 +515,11 @@ def investigate(inc: dict, ds: DayStore, repos: Repos, store=None, use_api: bool
                           f"{'==' if same else '!='} expected printed by the test {c['expected_text']}")
         defs.append({"test": run.key.test, "site": run.key.site, "repo": td.repo, "rev": td.rev[:11],
                      "path": td.path, "how": td.method, "checks": checks, "note": td.note,
-                     "shared_with": testdefs.shared_users(run, [runs_today])})
+                     "shared_with": testdefs.shared_users(run, [runs_today]),
+                     "shared_runs": [{"test": r.key.test, "site": r.key.site, "status": r.status, "day": r.day,
+                                      "albany": r.albany, "trilinos": r.trilinos}
+                                     for r in testdefs.shared_runs(run, [runs_today])],
+                     "albany": run.albany})
         for name in ("albany",):
             ev = code[name]
             for u in ev.get("units", []):
@@ -595,6 +599,21 @@ def summarize(ev: dict) -> list[str]:
                       "; none of them modifies the failing tests' input files"))
     elif pt.get("status"):
         out.append(f"ali-perf-tests: {pt['status']}")
+    from repos import same_commit
+
+    seen_paths = set()
+    for d in ev.get("definitions", []):
+        if not d.get("shared_runs") or d.get("path") in seen_paths:
+            continue
+        seen_paths.add(d["path"])
+        parts = []
+        for r in d["shared_runs"]:
+            other = "the same Albany" if same_commit(r["albany"], d.get("albany")) else \
+                f"a different Albany ({r['albany'] or 'unknown'}; the failing run used {d.get('albany')})"
+            parts.append(f"{r['test']} @ {r['site']} ({r['status']} on {r['day']}, {other})")
+        out.append(f"Updating the reference values in {d['repo']}:{d['path']} would also change the expected values "
+                   f"of: {'; '.join(parts)}. A test on a different Albany would then compare against values for code it "
+                   f"does not run, so it may start failing until that machine updates.")
     for d in ev.get("definitions", [])[:3]:
         if d.get("checks"):
             out.append(f"{d['test']}: defined in {d['repo']}:{d['path']} ({d['rev']}); " + "; ".join(d["checks"])

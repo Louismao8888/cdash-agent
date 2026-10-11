@@ -121,3 +121,13 @@ def test_comparison_lines_show_response_names(ds):
     text = regress.render_incident(inc)
     assert "Response Test 0 (Solution Average)" in text
     assert "Response Test 1 (Squared L2 Difference Side Source ST Target RT)" in text
+
+
+
+@needs_repos
+def test_shared_definition_warning(ds, repos, store):
+    incs = regress.group(regress.detect(ds, date(2026, 10, 7)))
+    inc = next(i for i in incs if i["site"] == "blake.sandia.gov" and i["kind"] == "numerical")
+    ev = investigate.investigate(inc, ds, repos, store, use_api=False)
+    msg = next(x for x in ev["summary"] if x.startswith("Updating the reference values"))
+    assert "humboldt-1-10km_cop_fea_np16 @ frontier" in msg and "a different Albany (94618f897" in msg

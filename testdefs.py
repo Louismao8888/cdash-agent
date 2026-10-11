@@ -168,6 +168,22 @@ def locate(run: Run, repos: Repos) -> TestDefinition | None:
     return TestDefinition(repo_name, rev, path, method, entries, note=note.strip())
 
 
+def shared_runs(run: Run, runs_by_day: list[dict]) -> list[Run]:
+    """Runs of other tests (any site) on the given days that use the same input file from the same directory."""
+    name, rel_dir = _input_name(run.command), _rel_dir(run.path)
+    if not name or not rel_dir:
+        return []
+    out = {}
+    for runs in runs_by_day:
+        for r in runs.values():
+            if r.key == run.key or r.key.build.startswith("AlbanyPerfTests") != run.key.build.startswith(
+                    "AlbanyPerfTests"):
+                continue
+            if _rel_dir(r.path) == rel_dir and _input_name(r.command) == name:
+                out[r.key] = r
+    return [out[k] for k in sorted(out)]
+
+
 def shared_users(run: Run, runs_by_day: list[dict]) -> list[str]:
     """Other tests (any site) on the given days that run the same input file from the same directory."""
     name, rel_dir = _input_name(run.command), _rel_dir(run.path)

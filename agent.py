@@ -17,6 +17,7 @@ REPL commands (the ones marked * run without any LLM call):
     /incident ID      * one incident in full
     /investigate ID   * commits/PRs/files behind an incident
     /code QUESTION      ask, but the model must read the code change (show_diff) before answering
+    /resolve ID [TEXT]* confirm the cause (marks the incident explained; default: the agent's proposed conclusion)
     /dismiss ID REASON* mark an incident as not worth action
     /remember TEXT    * save a note for future sessions;   /notes [WORDS] * search notes
     /pending          * actions proposed by the model;     /approve N, /reject N [REASON]
@@ -87,7 +88,8 @@ only when you want one commit. Use response names exactly as printed (e.g. "Resp
 5. Reason explicitly: if no code changed, it is environment/infrastructure; if values are identical on later \
 days while one repository kept changing, that repository is ruled out; a PR that intentionally changes \
 equations and updates other tests' reference values suggests an intended numerical change.
-6. record_conclusion(id, status, conclusion) when you have identified the cause (or "needs-human").
+6. record_conclusion(id, "needs-human", conclusion) to store your proposed cause; only the user can confirm it.
+Always write the full analysis in your answer as well.
 Never claim a test should be "reblessed" (reference values updated) as a fact: present the evidence and \
 recommend it for human review. A small difference can still be a real bug. You cannot run code.
 
@@ -106,6 +108,10 @@ answer you must call show_diff at least once on the most relevant source file of
 excerpt in investigate's result names candidate files). Quote or paraphrase the specific changed lines you rely
 on, with file names. Do not answer from PR descriptions alone.
 """
+ANSWER_NUDGE = ("[code mode] Your reply is not a complete answer. Write the full analysis for the user now (do not "
+                "call tools): the proposed cause, the specific files and changed lines you read and what they change, "
+                "which evidence is fact (commits, values, test inputs) and what is your interpretation, and what a "
+                "human must decide. Recording a conclusion does not replace the answer.")
 CODE_NUDGE = ("[code mode] You have not read any code diff yet. Call show_diff now on the most relevant source file "
               "of the top suspect (repo, commit and path from the investigate result), then answer.")
 # Tools whose output is derived evidence: their results in the history expire when the evidence version changes.
@@ -235,7 +241,8 @@ class Agent:
         self.messages.append({"role": "user", "content": question})
         seen_calls: set[tuple[str, str]] = set()
         code_reads: list[str] = []      # successful show_diff calls in this question
-        nudges, force_diff = 0, False
+        nudges, force_diff, answer_nudged = 0, False, False
+        self.state["judgements"] = []
         for step in range(MAX_STEPS):
             final_round = step == MAX_STEPS - 1
             sys_msg = self.system_message()
@@ -267,6 +274,12 @@ class Agent:
                     force_diff = nudges == 1
                     self.messages.append({"role": "user", "content": CODE_NUDGE})
                     continue
+                if require_code and code_reads and not final_round and not answer_nudged and \
+                        not _complete_answer(text, code_reads):
+                    # Code mode: the answer must explain what was read, not just acknowledge a recorded conclusion.
+                    answer_nudged = True
+                    self.messages.append({"role": "user", "content": ANSWER_NUDGE})
+                    continue
                 if res.finish_reason == "length":
                     text += "\n\n(Answer cut off at max_tokens.)"
                 elif res.finish_reason == "content_filter":
@@ -275,6 +288,13 @@ class Agent:
                     text += ("\n\n[code mode] Code read for this answer: " + "; ".join(code_reads) if code_reads else
                              "\n\n[code mode] WARNING: the model did not read any code diff; treat the cause as "
                              "inferred from PR descriptions only.")
+                if self.state.get("judgements"):
+                    text += "\n\n[sub-call judgements, cheap model, verify against the evidence]\n" + "\n".join(
+                        f"- {j['repo']} PR #{j['pr']} {j.get('title') or ''}: "
+                        + (f"relevance {j['judgement'].get('relevance')}, intended numerical change "
+                           f"{j['judgement'].get('intended_numerical_change')}; {j['judgement'].get('mechanism', '')}"
+                           if "error" not in j["judgement"] else f"failed ({j['judgement']['error']})")
+                        for j in self.state["judgements"])
                 return text or "(no text in response)"
             for tc in res.tool_calls:
                 fn = tc["function"]
@@ -295,6 +315,12 @@ class Agent:
                 self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result,
                                       "_meta": {"name": fn["name"], "key": key[1], "version": self.version}})
         return f"(Stopped after {MAX_STEPS} tool-call rounds without a final answer.)"
+
+
+def _complete_answer(text: str, code_reads: list[str]) -> bool:
+    """A code-mode answer must be substantial and name at least one of the files it read."""
+    files = {r.rsplit("/", 1)[-1].strip() for r in code_reads if "/" in r}
+    return len(text) >= 600 and (not files or any(f.split(".")[0] in text for f in files))
 
 
 def _path_of(arguments: str | None) -> str:
@@ -499,6 +525,13 @@ def main(argv=None) -> int:
                 print(agent.tools["get_incident"].fn(incident_id=rest, max_tests=20))
             elif cmd == "/investigate":
                 print(agent.tools["investigate"].fn(incident_id=rest))
+            elif cmd == "/resolve":
+                iid, _, text = rest.partition(" ")
+                inc = store.incident(iid)
+                conclusion = text or (inc or {}).get("conclusion") or "confirmed by user"
+                ok = store.set_incident_status(iid, "explained", conclusion, by="user", reason=text,
+                                               version=agent.version)
+                print(f"Marked {iid} explained: {conclusion}" if ok else f"No incident {iid}.")
             elif cmd == "/dismiss":
                 iid, _, reason = rest.partition(" ")
                 ok = store.set_incident_status(iid, "dismissed", reason or "dismissed by user", by="user", reason=reason)

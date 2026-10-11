@@ -27,6 +27,7 @@ export OPENROUTER_API_KEY=sk-or-v1-...      # 不要写进代码或提交到仓�
 | `/incidents [STATUS]` * | 已保存的事件（open / explained / needs-human / dismissed / all） |
 | `/incident ID` * | 一个事件的全部细节 |
 | `/investigate ID` * | 这个事件背后的 commit / PR / 文件证据 |
+| `/resolve ID [结论]` * | 确认根因，标记为 explained（不写结论时用模型提议的结论）。模型自己只能标 `needs-human` |
 | `/dismiss ID 原因` * | 标记为不需要处理 |
 | `/remember 文本`、`/notes [词]` * | 存一条以后的会话也能看到的笔记 / 搜索笔记 |
 | `/pending`、`/approve N`、`/reject N` * | 模型提出的写操作（需要人批准才执行；目前还没有写工具） |
