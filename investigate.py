@@ -477,7 +477,10 @@ def investigate(inc: dict, ds: DayStore, repos: Repos, store=None, use_api: bool
                 "trilinos": _range_evidence(repos, "trilinos", ranges["trilinos"]["from"], ranges["trilinos"]["to"],
                                             area, enabled, use_api, berr),
                 "trilinos_enabled_packages_known": enabled is not None}
-        if store and all(code[k].get("status") in ("changed", "unchanged") for k in ("albany", "trilinos")):
+        # Only complete evidence is cached: results built offline / without the GitHub API lack PR titles and
+        # descriptions and must not be reused later by an online run.
+        complete = use_api and not repos.offline and bool(repos.api.token)
+        if store and complete and all(code[k].get("status") in ("changed", "unchanged") for k in ("albany", "trilinos")):
             store.put_investigation(rk, code)
 
     # Test definitions of the failing tests (where the expected values live) and consistency checks.
