@@ -127,6 +127,13 @@ def make_triage_tools(state: dict) -> list[Tool]:
         if inc is None:
             return f"No incident {incident_id}. Use new_failures(day) first."
         ev = inv.investigate(inc, ds, state["repos"], store, refresh=refresh)
+        for name in ("albany", "trilinos"):
+            c = ev["code"][name]
+            if c.get("from_full") and c.get("to_full"):
+                state.setdefault("ranges", {})[name] = (c["from_full"], c["to_full"])
+        pt = ev.get("perf_tests") or {}
+        if pt.get("from") and pt.get("to") and pt["from"] != pt["to"]:
+            state.setdefault("ranges", {})["ali-perf-tests"] = (pt["from"], pt["to"])
         text = inv.render(ev)
         if judge and state.get("router") is not None:
             js = inv.judge(ev, state["repos"], state["router"])
@@ -194,15 +201,17 @@ def make_triage_tools(state: dict) -> list[Tool]:
 
     @tool(level="fetch")
     def show_diff(repo: str, commit: str, base: str | None = None, path: str | None = None,
-                  max_chars: int = 6000) -> str:
-        """Read the code change itself: the diff of one commit (against its first parent) or of base..commit,
-        optionally limited to a path. Use after investigate/commit_range to check a suspect.
+                  single_commit: bool = False, max_chars: int = 6000) -> str:
+        """Read the code change itself, optionally limited to a path. Without `base`, if the commit lies inside the
+        range of the incident investigated last, the diff covers that whole range (all commits between the last
+        passing and the first failing run), so changes made in earlier commits of a PR are not missed.
 
         Args:
             repo: One of: albany, trilinos, ali-perf-tests.
-            commit: Commit id (for a merge commit: the whole PR).
-            base: Optional older commit; the diff is base..commit instead.
+            commit: Commit id, usually the newer end of the range (for a merge commit: the whole PR).
+            base: Optional older commit; the diff is base..commit.
             path: Optional path or path prefix, e.g. "src/landIce/evaluators/LandIce_EnthalpyResid_Def.hpp".
+            single_commit: Only this one commit against its first parent (default false).
             max_chars: Max characters (default 6000, max 11000).
         """
         if repo not in REPO_SPECS or repo == "ali-perf-data":
@@ -212,7 +221,20 @@ def make_triage_tools(state: dict) -> list[Tool]:
             h = r.rev(commit)
             if not h:
                 return f"Commit {commit} not found in {r.spec.slug}."
-            b = r.rev(base) if base else (r.commit(h).parents or [None])[0]
+            note = ""
+            if base:
+                b = r.rev(base)
+            else:
+                b = (r.commit(h).parents or [None])[0]
+                rng = state.get("ranges", {}).get(repo)
+                if (not single_commit and rng and rng[0] != h and r.is_ancestor(rng[0], h)
+                        and r.is_ancestor(h, rng[1])):
+                    b = rng[0]
+                    note = (f"(base defaulted to the start of the investigated incident range, {b[:11]}: this is the "
+                            "net change of all commits in the range up to this commit; single_commit=true for one "
+                            "commit)\n")
+                elif not single_commit:
+                    note = "(no investigated range contains this commit: showing this single commit only)\n"
             if not b:
                 return "Cannot diff a root commit."
             text = r.diff(b, h, [path] if path else None)
@@ -223,7 +245,7 @@ def make_triage_tools(state: dict) -> list[Tool]:
         limit = min(max_chars, 11000)
         stat = "\n".join(f"{s} {p}" for s, p in r.changed_files(b, h) if not path or p.startswith(path))[:1500]
         body = text if len(text) <= limit else text[:limit] + f"\n... [{len(text) - limit} more chars; narrow with path]"
-        return f"diff {b[:11]}..{h[:11]} in {r.spec.slug}\n{stat}\n\n{body}"
+        return f"diff {b[:11]}..{h[:11]} in {r.spec.slug}\n{note}{stat}\n\n{body}"
 
     @tool(level="fetch")
     def test_definition(test_id: str, context: int = 6) -> str:

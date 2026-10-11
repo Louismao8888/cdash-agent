@@ -259,8 +259,9 @@ def group(scan: Scan) -> list[dict]:
 
 # ---- rendering (compact text for the LLM and the REPL) ---------------------------------
 
-def _fmt_cmp(c: dict, prev: dict | None) -> str:
-    s = (f"{c['label']}: computed {c['computed_text']} vs expected {c['expected_text']}; "
+def _fmt_cmp(c: dict, prev: dict | None, name: str | None = None) -> str:
+    label = f"{c['label']} ({name})" if name else c["label"]
+    s = (f"{label}: computed {c['computed_text']} vs expected {c['expected_text']}; "
          f"|diff| {c['abs_diff']:.3g} = {_x(c['abs_excess'])} abs tol {c['abs_tol']:g}, "
          f"rel {c['rel_diff']:.3g} = {_x(c['rel_excess'])} rel tol {c['rel_tol']:g}")
     if c["computed"] == 0 and c["expected"] != 0:
@@ -292,8 +293,11 @@ def render_transition(t: dict, verbose: bool = True) -> str:
     if t["gap_days"]:
         lines.append(f"  not run in between: {', '.join(t['gap_days'])}")
     prev = {int(k): v for k, v in (t.get("previous_values") or {}).items()}
+    names = {int(k): v.get("name") for k, v in (ff.get("responses") or {}).items()}
     for c in ff["comparisons"]:
-        lines.append("  " + _fmt_cmp(c, prev.get(c["response"]) if c["kind"] == "response" else None))
+        nm = names.get(c["response"]) if c.get("response") is not None else None
+        lines.append("  " + _fmt_cmp(c, prev.get(c["response"]) if c["kind"] == "response" else None,
+                                     nm if c["kind"] == "response" else None))
     if ff.get("counts"):
         lines.append(f"  comparisons failed/attempted: {ff['counts'][1]}/{ff['counts'][0]}")
     if t["kind"] != "numerical" and ff.get("evidence"):

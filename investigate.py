@@ -24,7 +24,7 @@ from history import DayStore, Run
 from regress import range_key
 from repos import Commit, GitError, Repos
 
-INVESTIGATE_VERSION = 2   # bump when the evidence format/logic changes: invalidates cached investigations
+INVESTIGATE_VERSION = 3   # bump when the evidence format/logic changes: invalidates cached investigations
 
 
 def evidence_version() -> str:
@@ -309,7 +309,92 @@ def _diff_excerpt(repo, name: str, unit: dict, area: list[str], enabled: set[str
         used += len(body)
     return {"files": chosen[:len(parts)], "of_source_files": len(paths), "text": "\n".join(parts),
             "note": "whitespace-only changes ignored",
-            "range": f"{unit['_base'][:11]}..{unit['_head'][:11]}"}
+            "range": f"{unit['_base'][:11]}..{unit['_head'][:11]}", "base": unit["_base"], "head": unit["_head"],
+            "source_paths": paths}
+
+
+_GET_RE = re.compile(r'(?:get(?:<[^>]*>)?|isParameter)\s*\(\s*"([^"]+)"\s*(?:,\s*([^)]*))?\)')
+_SET_RE = re.compile(r'set<[^>]*>\s*\(\s*"([^"]+)"\s*,\s*([^;]+?)\)\s*;')
+_INTERNAL = re.compile(r"(Variable Name|Data Layout|Parameter Library|Cell Type|Side Name|Set Name|Layout|Name)$")
+
+
+def _yaml_value(text: str, key: str) -> tuple[str, int] | None:
+    m = re.search(rf"^\s*{re.escape(key)}:\s*(.*?)\s*(#.*)?$", text, re.M)
+    return (m.group(1), text.count("\n", 0, m.start()) + 1) if m else None
+
+
+def config_relevance(repo, dx: dict, inputs: dict[str, str]) -> list[dict]:
+    """Which parameters the top suspect's changed code depends on, and their values in the failing tests' inputs.
+
+    - parameters read on changed lines (get/isParameter) that a user can set (not internal field names);
+    - parameters the changed code sets from an expression (set<T>("X", expr)), resolved one hop: an identifier in
+      the expression assigned from params->get("Key", default) in the same directory at the new revision;
+    - the time-integration setting (Number Of Time Derivatives), which switches transient code paths.
+    `inputs` maps a test input path to its text. Returns rows {param, how, key, default, values}."""
+    try:
+        diff = repo.diff(dx["base"], dx["head"], dx["source_paths"][:40], context=0, ignore_space=True)[:400000]
+    except GitError:
+        return []
+    added = [ln[1:] for ln in diff.splitlines() if ln[:1] == "+" and not ln.startswith("+++")]
+    removed = [ln[1:] for ln in diff.splitlines() if ln[:1] == "-" and not ln.startswith("---")]
+    rows: dict[str, dict] = {}
+    # Values the new code passes to evaluators (set<T>("X", expr)) first: they explain evaluator-level reads.
+    for ln in added:
+        for m in _SET_RE.finditer(ln):
+            name, expr = m.group(1), m.group(2).strip()
+            if expr.startswith('"') or _INTERNAL.search(name) or re.fullmatch(r"\w+(\[\d+\])?(\s*\+\s*\"[^\"]*\")?", expr):
+                continue
+            rows.setdefault(name, {"param": name, "how": f"set by the new code to `{expr}`", "expr": expr})
+    reads_new = {m.group(1): m.group(2) for ln in added for m in _GET_RE.finditer(ln)}
+    reads_old = {m.group(1): m.group(2) for ln in removed for m in _GET_RE.finditer(ln)}
+    for name, default in reads_new.items():
+        if not _INTERNAL.search(name) and name not in rows:
+            rows[name] = {"param": name, "how": "read by the new code", "key": name,
+                          "default": (default or "").strip() or None}
+    for name, default in reads_old.items():
+        if not _INTERNAL.search(name) and name not in rows and name not in reads_new:
+            rows[name] = {"param": name, "how": "no longer read (only on removed lines)", "key": name,
+                          "default": (default or "").strip() or None}
+    # one hop: identifiers in set-expressions assigned from params in the same directory
+    dirs = sorted({p.rsplit("/", 1)[0] for p in dx["source_paths"] if "/" in p})
+    files_text: dict[str, str] = {}
+    for r in rows.values():
+        if "expr" not in r:
+            continue
+        for ident in re.findall(r"(?:this->)?([A-Za-z_]\w*)", r["expr"]):
+            if ident in ("true", "false", "this"):
+                continue
+            for d in dirs:
+                if not files_text.get(d):
+                    texts = []
+                    try:
+                        for f in repo.ls(dx["head"], d)[:60]:
+                            if f.endswith((".cpp", ".hpp")) and f.count("/") == d.count("/") + 1:
+                                texts.append(repo.show(dx["head"], f) or "")
+                    except GitError:
+                        pass
+                    files_text[d] = "\n".join(texts)
+                m = re.search(rf"\b{ident}\s*=\s*[^;]*?get(?:<[^>]*>)?\s*\(\s*\"([^\"]+)\"\s*(?:,\s*([^)]*))?\)",
+                              files_text[d])
+                if m:
+                    r.update(key=m.group(1), default=(m.group(2) or "").strip() or None, via=ident)
+                    break
+            if r.get("key"):
+                break
+    rows["Number Of Time Derivatives"] = {"param": "Number Of Time Derivatives",
+                                          "how": "time integration (0 = steady; transient code paths are inactive)",
+                                          "key": "Number Of Time Derivatives"}
+    out = []
+    for r in rows.values():
+        if not r.get("key"):
+            r["values"] = "could not resolve to an input key"
+        else:
+            vals = {path: _yaml_value(text, r["key"]) for path, text in inputs.items()}
+            r["values"] = {path.split("/")[-1]: (f"{v[0]} (line {v[1]})" if v else
+                                                 f"not set (default {r.get('default') or 'unknown'})")
+                           for path, v in vals.items()}
+        out.append(r)
+    return out
 
 
 def _excerpt(text: str, n: int = 900) -> str:
@@ -396,7 +481,7 @@ def investigate(inc: dict, ds: DayStore, repos: Repos, store=None, use_api: bool
             store.put_investigation(rk, code)
 
     # Test definitions of the failing tests (where the expected values live) and consistency checks.
-    defs, def_paths = [], set()
+    defs, def_paths, inputs = [], set(), {}
     runs_today = ds.runs(date.fromisoformat(ff.day))
     for t in inc["transitions"][:max_defs]:
         run = Run.from_dict(t["first_fail"])
@@ -409,6 +494,8 @@ def investigate(inc: dict, ds: DayStore, repos: Repos, store=None, use_api: bool
             defs.append({"test": run.key.test, "error": "no definition file for this kind of build"})
             continue
         def_paths.add(td.path)
+        if td.path not in inputs:
+            inputs[td.path] = repos[td.repo].show(td.rev, td.path) or ""
         checks = []
         for c in run.comparisons:
             if c["kind"] not in ("response", "sensitivity"):
@@ -432,10 +519,14 @@ def investigate(inc: dict, ds: DayStore, repos: Repos, store=None, use_api: bool
                 if td.repo == name and any(p == td.path for _, p in u["files"]):
                     u["signals"].setdefault("touches_failing_definitions", []).append(td.path)
 
+    config = []
+    top = next((u for u in code["albany"].get("units", []) if u.get("diff_excerpt")), None)
+    if top and inputs and inc["kind"] == "numerical":
+        config = config_relevance(repos["albany"], top["diff_excerpt"], inputs)
     evidence = {"incident": inc["id"], "title": inc["title"], "kind": inc["kind"], "site": inc["site"],
                 "build": inc["build"], "n_tests": inc["n_tests"], "code_changed": inc["code_changed"],
                 "code": code, "perf_tests": _perf_tests_window(repos, inc, def_paths), "definitions": defs,
-                "build_errors": berr,
+                "build_errors": berr, "config": config,
                 "stability": first.get("stability", {}), "config_changes": first.get("config_changes", [])}
     evidence["summary"] = summarize(evidence)
     return evidence
@@ -554,6 +645,13 @@ def render(ev: dict, max_units: int = 6) -> str:
                          + "; ".join(f"#{u['pr']} {u.get('title', '')[:50]}" for u in r["units"][max_units:max_units + 8]))
         if r.get("test_value_changes"):
             lines.append("  files whose Test Values change: " + ", ".join(sorted(r["test_value_changes"]))[:800])
+    if ev.get("config"):
+        lines.append("\nDoes the changed code apply to these tests? Parameters the top Albany suspect's changed lines "
+                     "depend on, and their values in the failing tests' inputs:")
+        for r in ev["config"]:
+            via = f" (via {r['via']} = input key '{r['key']}', default {r.get('default')})" if r.get("via") else ""
+            vals = r["values"] if isinstance(r["values"], str) else "; ".join(f"{k}: {v}" for k, v in r["values"].items())
+            lines.append(f"- {r['param']}: {r['how']}{via} -> {vals}")
     pt = ev.get("perf_tests") or {}
     if pt.get("status") == "changed":
         lines.append(f"\nali-perf-tests {pt['from'][:11]}..{pt['to'][:11]} ({pt['note']}):")

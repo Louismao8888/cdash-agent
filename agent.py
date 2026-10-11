@@ -80,6 +80,10 @@ incident you MUST read code before naming a root cause: the diff excerpt that in
 least one show_diff call on the top suspect's most relevant source file. Say which files and lines you read.
 If you did not read the code, say the cause is "inferred from the PR description" instead of stating it.
 Distinguish facts from the evidence (commits, files, values) from your interpretation of the physics.
+Use investigate's "Does the changed code apply to these tests?" section: only attribute the failure to a code change
+whose controlling parameters are active in the failing tests' inputs (e.g. transient terms do nothing when
+"Number Of Time Derivatives" is 0). show_diff without base shows the whole incident range; use single_commit=true
+only when you want one commit. Use response names exactly as printed (e.g. "Response Test 1 (<name>)").
 5. Reason explicitly: if no code changed, it is environment/infrastructure; if values are identical on later \
 days while one repository kept changing, that repository is ruled out; a PR that intentionally changes \
 equations and updates other tests' reference values suggests an intended numerical change.

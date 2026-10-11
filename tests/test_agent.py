@@ -220,3 +220,23 @@ def test_persistent_memory_marks_stale_and_unverified(store):
     assert "STALE conclusion" in d
     fresh = SessionMemory(store, None, store.start_session("free"), version="p1.i1").digest()
     assert "STALE" not in fresh and "unverified" in fresh
+
+
+@needs_repos
+def test_show_diff_defaults_to_the_investigated_range(ds, store, repos, fake_llm):
+    agent = make_agent(ds, store, repos, fake_llm([]))
+    agent.tools["investigate"].fn(incident_id=_blake_incident(ds, store))
+    path = "src/landIce/evaluators/LandIce_EnthalpyResid_Def.hpp"
+    whole = agent.tools["show_diff"].fn(repo="albany", commit="b4846c149", path=path, max_chars=11000)
+    assert whole.startswith("diff d0b0c46dd6b..b4846c1497f") and "base defaulted" in whole
+    assert "Water-content diffusion" in whole           # the sign fix lives in an earlier commit of the PR
+    one = agent.tools["show_diff"].fn(repo="albany", commit="b4846c149", path=path, single_commit=True)
+    assert one.startswith("diff 0d7f33ea21a..b4846c1497f") and "Water-content diffusion" not in one
+
+
+def _blake_incident(ds, store):
+    import regress
+    incs = regress.group(regress.detect(ds, date(2026, 10, 7)))
+    inc = next(i for i in incs if i["site"] == "blake.sandia.gov" and i["kind"] == "numerical")
+    store.upsert_incident(inc)
+    return inc["id"]

@@ -96,3 +96,27 @@ def test_investigation_contains_code_and_is_versioned(ds, repos, store):
     keys = [r["range_key"] for r in store._q("SELECT range_key FROM investigations")]
     assert keys and all(k.startswith(f"v{investigate.INVESTIGATE_VERSION}|") for k in keys)
     assert "code diff excerpt of the top suspect" in investigate.render(ev)
+
+
+@needs_repos
+def test_config_relevance_resolves_parameters_for_the_failing_inputs(ds, repos, store):
+    incs = regress.group(regress.detect(ds, date(2026, 10, 7)))
+    inc = next(i for i in incs if i["site"] == "blake.sandia.gov" and i["kind"] == "numerical")
+    ev = investigate.investigate(inc, ds, repos, store, use_api=False)
+    cfg = {r["param"]: r for r in ev["config"]}
+    up = cfg["Upwind Integration From Bed"]       # set from !depthIntegratedModel -> input key, default false
+    assert up["key"] == "Depth Integrated Model" and up["default"] == "false"
+    assert all(v.startswith("not set (default false)") for v in up["values"].values())
+    nd = cfg["Needs Dissipation"]                 # old default true: removing the yaml line changes nothing
+    assert nd["how"].startswith("no longer read") and nd["default"] == "true"
+    td = cfg["Number Of Time Derivatives"]["values"]
+    assert set(td) == {"input_cop_fea.yaml", "input_cop_fro_slu.yaml", "input_cop_if2_slu.yaml"}
+    assert all(v.startswith("0 (line") for v in td.values())
+
+
+def test_comparison_lines_show_response_names(ds):
+    incs = regress.group(regress.detect(ds, date(2026, 10, 7)))
+    inc = next(i for i in incs if i["site"] == "blake.sandia.gov" and i["kind"] == "numerical")
+    text = regress.render_incident(inc)
+    assert "Response Test 0 (Solution Average)" in text
+    assert "Response Test 1 (Squared L2 Difference Side Source ST Target RT)" in text
