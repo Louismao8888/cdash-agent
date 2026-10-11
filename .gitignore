@@ -1,0 +1,9 @@
+# local data and caches (large, regenerable)
+data/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# secrets
+.env
