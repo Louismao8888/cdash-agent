@@ -237,6 +237,10 @@ def group(scan: Scan) -> list[dict]:
         code = ts[0].code_changed
         tag = {True: "after a code change", False: "with no code change", None: "code versions unknown"}[code]
         title = f"{len(ts)} {kind} failure(s) in {build} @ {site} {tag}"
+        flaky = [t for t in ts if t.first_fail.flaky_in_build]
+        if flaky:
+            title += (f"; {len(flaky)} of them PASSED in an earlier attempt of the same build "
+                      "(failed only on a re-run)")
         incidents.append({
             "id": f"I{scan.day.replace('-', '')[2:]}-{h}", "day": scan.day, "site": site, "build": build,
             "kind": kind, "ranges": ranges, "code_changed": code, "n_tests": len(ts), "title": title,

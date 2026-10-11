@@ -9,7 +9,8 @@ import statistics
 from collections import Counter
 from datetime import date, datetime, timedelta
 
-from cdash_client import CDashClient
+import failparse
+from cdash_client import CDashClient, cdash_time
 
 MAX_TOOL_CHARS = 12000
 
@@ -47,28 +48,10 @@ def table_within(rows: list[dict], cols: list[str], budget: int) -> tuple[str, i
     return "\n".join(lines), len(lines) - 1
 
 
-# (label, regex) checked in order against a failed test's output to name the failure cause.
-FAILURE_PATTERNS = [
-    ("timeout", re.compile(r"Completed \(Timeout\)|DUE TO TIME LIMIT|timed out", re.I)),
-    ("killed / out of memory", re.compile(r"signal 9|Killed|oom[-_ ]kill|Out of memory", re.I)),
-    ("GPU memory fault", re.compile(r"Memory access fault by GPU|illegal memory access|CUDA error", re.I)),
-    ("executable missing / launch failed", re.compile(r"unable to launch|could not access or execute|No such file or directory", re.I)),
-    ("Albany/Teuchos exception", re.compile(r"Throw test that evaluated to true|Teuchos::Exceptions|std::exception", re.I)),
-    ("assertion failed", re.compile(r"Assertion .* failed", re.I)),
-    ("solver did not converge", re.compile(r"not converge|failed to converge|Nonlinear solver failed", re.I)),
-    ("regression check failed", re.compile(r"Regression|did not match|relative error|Test Failed", re.I)),
-    ("slurm/scheduler problem", re.compile(r"srun: error|step creation temporarily disabled|Job .* cancelled", re.I)),
-]
-
-
-def classify_failure(test: dict, output: str) -> str:
-    if test.get("details") and "Timeout" in test["details"]:
-        return "timeout"
-    for label, rx in FAILURE_PATTERNS:
-        if rx.search(output):
-            return label
-    exit_value = (test.get("measurements") or {}).get("Exit Value")
-    return f"other (exit {exit_value})" if exit_value else "other"
+def classify_failure(test: dict, output: str, build: dict | None = None) -> str:
+    """Failure kind, see failparse.classify (kept for the day-level tools)."""
+    kind, _ = failparse.classify(test, output, build)
+    return kind or test.get("status", "?").lower()
 
 
 def clip(text: str, limit: int = MAX_TOOL_CHARS) -> str:
@@ -233,9 +216,11 @@ class DayData:
 
         groups: dict[str, list[dict]] = {}
         for t in failed:
-            cause = "not run" if t["status"] == "NOT_RUN" else classify_failure(t, self.outputs.get(t["id"], ""))
+            cause = ("not run" if t["status"] == "NOT_RUN" else
+                     classify_failure(t, self.outputs.get(t["id"], ""), self.builds_by_id.get(t["build_id"])))
             groups.setdefault(cause, []).append(t)
-        out.append("\nBy cause (heuristic, from output text), with example tests (id name @ site):")
+        out.append("\nBy cause (deterministic rules on the output; numerical = regression comparison failed), "
+                   "with example tests (id name @ site):")
         for cause, ts in sorted(groups.items(), key=lambda kv: -len(kv[1])):
             sites = Counter(t["site"] for t in ts)
             ex = "; ".join(f"{t['id']} {t['name']} @ {t['site']}" for t in ts[:examples])
@@ -250,6 +235,16 @@ class DayData:
             return f"No test {test_id} on {self.date}."
         out = [json.dumps({**t, "url": f"{self.snap['cdash_url']}/tests/{t['id']}"}, indent=1)]
         text = self.outputs.get(t["id"], "")
+        comps = failparse.parse_comparisons(text) if t["status"] == "FAILED" else []
+        if comps:
+            att, fail = failparse.comparison_counts(text)
+            out.append(f"\nFailed regression comparisons ({fail}/{att}):\n" + "\n".join(c.short() for c in comps))
+        resp = failparse.parse_responses(text)
+        if resp:
+            out.append("Response values printed: " + "; ".join(f"{k} {v['name']} = {v['text']}" for k, v in resp.items()))
+        if t.get("output_truncated"):
+            out.append("(CTest truncated this passed test's output to 1024 bytes on CDash)")
+        max_output_chars = max(500, min(max_output_chars, MAX_TOOL_CHARS - sum(len(x) for x in out) - 300))
         if grep:
             out.append(f"\nOutput lines matching /{grep}/:\n" + grep_text(text, grep, max_chars=max_output_chars))
         else:
@@ -303,7 +298,8 @@ class DayData:
                 continue
             t = edges[0]["node"]
             h = parse_header(t.get("output") or "")
-            rows.append({"start": n["startTime"][:16], "build_id": n["id"], "test_id": t["id"],
+            start = cdash_time(n["startTime"]).astimezone(end.tzinfo).isoformat()[:16]
+            rows.append({"start": start, "build_id": n["id"], "test_id": t["id"],
                          "status": t["status"], "time_s": t["runningTime"], "cdash_mean_s": t["meanRunningTime"],
                          "albany@": h.get("albany_commit"), "trilinos@": h.get("trilinos_commit")})
         if not rows:

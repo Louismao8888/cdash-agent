@@ -33,6 +33,7 @@ class TestKey(NamedTuple):
     site: str
     build: str
     test: str
+    __test__ = False  # not a pytest test class
 
     def label(self) -> str:
         return f"{self.test} @ {self.site} / {self.build}"

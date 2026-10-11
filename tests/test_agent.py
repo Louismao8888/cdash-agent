@@ -1,0 +1,155 @@
+import json
+from datetime import date
+
+import pytest
+
+from agent import Agent
+from llm import PROFILES, BudgetExceeded, ModelRouter, _with_cache_control
+from memory import SessionMemory, estimate_tokens
+from tools import tool
+
+
+def make_agent(ds, store, repos, client, profile="free", **kw):
+    sid = store.start_session(profile)
+    router = ModelRouter(profile, client=client, store=store, session_id=sid, **kw)
+    return Agent(ds, date(2026, 10, 7), router, store, repos)
+
+
+def test_tool_specs_are_valid(ds, store, repos, fake_llm):
+    agent = make_agent(ds, store, repos, fake_llm([]))
+    names = [s["function"]["name"] for s in agent.tool_specs]
+    assert len(names) == len(set(names))
+    for t in agent.tools.values():
+        assert t.parameters["type"] == "object" and t.parameters["additionalProperties"] is False
+        assert t.level in ("read", "fetch", "memory", "write")
+    assert agent.tools["investigate"].level == "fetch" and agent.tools["remember"].level == "memory"
+    with pytest.raises(Exception):
+        agent.tools["get_test"].parse('{"test_id": "1", "bogus": 1}')
+
+
+def test_loop_runs_tools_and_records_usage(ds, store, repos, fake_llm):
+    client = fake_llm([("tools", [("new_failures", {"day": "2026-10-07"})]), ("text", "3 humboldt tests broke.")])
+    agent = make_agent(ds, store, repos, client)
+    assert agent.ask("what broke?") == "3 humboldt tests broke."
+    tool_msg = next(m for m in agent.messages if m["role"] == "tool")
+    assert "I261007-" in tool_msg["content"] and "numerical" in tool_msg["content"]
+    assert len(store.incidents()) >= 1            # the scan persisted incidents
+    assert store.usage_by_role(agent.router.session_id)[0]["calls"] == 2
+    sys_prompt = client.calls[0]["messages"][0]["content"]
+    assert "Current day: 2026-10-07" in sys_prompt
+
+
+def test_repeated_call_is_not_rerun(ds, store, repos, fake_llm):
+    call = ("tools", [("list_builds", {"site": "blake"})])
+    agent = make_agent(ds, store, repos, fake_llm([call, call, ("text", "done")]))
+    agent.ask("builds?")
+    tool_msgs = [m["content"] for m in agent.messages if m["role"] == "tool"]
+    assert "already made this exact call" in tool_msgs[1]
+
+
+def test_final_round_never_executes_tools(ds, store, repos, fake_llm, monkeypatch):
+    import agent as agent_mod
+
+    monkeypatch.setattr(agent_mod, "MAX_STEPS", 2)
+    client = fake_llm([("tools", [("list_builds", {})]), ("tools", [("list_incidents", {})])])
+    a = make_agent(ds, store, repos, client)
+    a.ask("q")
+    assert client.calls[-1]["tool_choice"] == "none"
+    assert sum(1 for m in a.messages if m["role"] == "tool") == 1
+    assert "tool_calls" not in a.messages[-1]   # history stays valid for the next question
+
+
+def test_write_tools_need_approval(ds, store, repos, fake_llm):
+    done = []
+
+    @tool(level="write", preview=lambda path: f"would edit {path}")
+    def edit_file(path: str) -> str:
+        """Pretend to edit a file.
+
+        Args:
+            path: File path.
+        """
+        done.append(path)
+        return f"edited {path}"
+
+    client = fake_llm([("tools", [("edit_file", {"path": "x.yaml"})]), ("text", "proposed")])
+    agent = make_agent(ds, store, repos, client)
+    agent.tools["edit_file"] = edit_file
+    agent.tool_specs.append(edit_file.spec())
+    agent.ask("edit it")
+    assert done == []                                      # not executed by the model
+    (a,) = store.pending()
+    assert a["tool"] == "edit_file" and a["preview"] == "would edit x.yaml"
+    assert "edited x.yaml" in agent.approve(a["id"])       # a human approval runs it
+    assert done == ["x.yaml"] and store.pending() == []
+
+
+def test_budget_caps_paid_profiles(ds, store, repos, fake_llm):
+    client = fake_llm([("text", "a")] * 3, usage={"prompt": 10, "completion": 1, "cached": 0, "cost": 1.5})
+    agent = make_agent(ds, store, repos, client, profile="paid", session_budget=2.0, daily_budget=10.0)
+    agent.ask("one")
+    agent.ask("two")                                       # 3.0 spent now, over the 2.0 session cap
+    with pytest.raises(BudgetExceeded):
+        agent.ask("three")
+    assert len(client.calls) == 2
+
+
+def test_free_profile_has_no_cost_cap(store, fake_llm):
+    r = ModelRouter("free", client=fake_llm([("text", "a")]), store=store, session_id=1, session_budget=0.0)
+    r.chat("orchestrator", [{"role": "user", "content": "hi"}])
+    assert all(s.free for s in PROFILES["free"].values())
+
+
+def test_cache_control_only_for_anthropic(store, fake_llm):
+    msgs = [{"role": "system", "content": "S"}, {"role": "user", "content": "Q"}]
+    out = _with_cache_control(msgs)
+    assert out[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert out[1]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    client = fake_llm([("text", "a"), ("text", "b")])
+    ModelRouter("paid", client=client, store=store).chat("orchestrator", msgs)
+    ModelRouter("free", client=client, store=store).chat("orchestrator", msgs)
+    assert isinstance(client.calls[0]["messages"][0]["content"], list)
+    assert client.calls[1]["messages"][0]["content"] == "S"
+
+
+def test_call_json_validates_and_repairs(store, fake_llm):
+    import pydantic
+
+    class Out(pydantic.BaseModel):
+        relevance: str
+
+    client = fake_llm([("text", "not json"), ("text", '```json\n{"relevance": "high"}\n```')])
+    r = ModelRouter("free", client=client, store=store)
+    assert r.call_json("subcall", "sys", "user", Out).relevance == "high"
+    assert client.calls[0]["response_format"]["type"] == "json_schema"   # free sub-call model supports it
+    assert len(client.calls[0]["messages"]) == 2                          # stateless: system + user only
+
+
+def test_memory_digest_and_compaction(store, fake_llm):
+    store.add_note("frontier perf tests use a stale weekly Albany install", ref="frontier")
+    store.upsert_incident({"id": "I261007-x", "day": "2026-10-07", "site": "s", "build": "b", "kind": "numerical",
+                           "ranges": {}, "n_tests": 1, "title": "t", "transitions": []})
+    store.set_incident_status("I261007-x", "explained", "caused by albany#1222")
+    mem = SessionMemory(store, None, None, max_tokens=500, keep_turns=1)
+    d = mem.digest()
+    assert "stale weekly Albany install" in d and "albany#1222" in d
+    msgs = []
+    for i in range(3):
+        msgs += [{"role": "user", "content": f"q{i}"},
+                 {"role": "assistant", "content": None, "tool_calls": [{"id": f"c{i}", "type": "function",
+                                                                        "function": {"name": "x", "arguments": "{}"}}]},
+                 {"role": "tool", "tool_call_id": f"c{i}", "content": "R" * 3000},
+                 {"role": "assistant", "content": f"a{i}"}]
+    out = mem.compact(msgs)
+    assert estimate_tokens(out) < estimate_tokens(msgs)
+    assert out[0]["role"] == "user"                       # never starts with an orphan tool result
+    assert mem.summary                                    # dropped turns are summarised into the system prompt
+
+
+def test_session_summary_persists(store, fake_llm):
+    client = fake_llm([("text", "- looked at incident I261007-151b58")])
+    router = ModelRouter("free", client=client, store=store, session_id=store.start_session("free"))
+    mem = SessionMemory(store, router, router.session_id)
+    mem.end_session([{"role": "user", "content": "what broke on 10-07?"}])
+    nxt = SessionMemory(store, None, store.start_session("free"))
+    assert "I261007-151b58" in nxt.digest()

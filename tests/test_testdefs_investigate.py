@@ -1,0 +1,75 @@
+from datetime import date
+
+import investigate
+import regress
+import testdefs
+from conftest import needs_repos
+from history import TestKey
+
+YAML = """ANONYMOUS:
+  Problem:
+    Response Functions:
+      Number Of Responses: 1
+  Regression For Response 0:
+    Test Value: -0.686230941085   # updated by hand
+    Relative Tolerance: 1.0e-05
+    Absolute Tolerance: 1.0e-03
+    Sensitivity For Parameter 0:
+      Test Value: 3.406703872784e-01
+  Regression For Response 1:
+    Piro Analysis Test Values: [1.0, 2.0]
+    Relative Tolerance: 1.0e-06
+  Discretization:
+    Method: STKExtruded
+"""
+
+
+def test_parse_regression_yaml():
+    es = testdefs.parse_regression_yaml(YAML)
+    assert [(e.kind, e.response, e.parameter, e.value_text, e.line) for e in es] == [
+        ("response", 0, None, "-0.686230941085", 6),
+        ("sensitivity", 0, 0, "3.406703872784e-01", 10),
+        ("piro", None, None, "[1.0, 2.0]", 12),
+    ]
+    assert es[0].rel_tol == "1.0e-05" and es[0].abs_tol == "1.0e-03" and es[2].rel_tol == "1.0e-06"
+
+
+@needs_repos
+def test_locate_perf_test_definition(ds, repos):
+    run = ds.runs(date(2026, 10, 7))[TestKey("blake.sandia.gov", "AlbanyPerfTests-gcc-12.2.0-Release-sfad",
+                                            "humboldt-1-10km_cop_fea_np96")]
+    td = testdefs.locate(run, repos)
+    assert (td.repo, td.path) == ("ali-perf-tests", "perf_tests/humboldt-1-10km/input_cop_fea.yaml")
+    assert td.rev.startswith("e1d1b5774")
+    assert td.entry(0).value_text == "-0.686230941085"
+    assert "humboldt-1-10km_cop_fea_np16 @ frontier" in testdefs.shared_users(run, [ds.runs(date(2026, 10, 7))])
+
+
+@needs_repos
+def test_locate_albany_test_definition(ds, repos):
+    run = ds.runs(date(2026, 10, 7))[TestKey("blake.sandia.gov", "Albany-gcc-12.2.0-Release",
+                                            "landIce_EllipticMockModel_fwd")]
+    td = testdefs.locate(run, repos)
+    assert td.path == "tests/landIce/EllipticMockModel/input_slab_mockmodel_fwd.yaml"
+    assert td.entry(0, "sensitivity", 0) is not None
+
+
+@needs_repos
+def test_investigate_ground_truth_offline(ds, repos, store):
+    incs = regress.group(regress.detect(ds, date(2026, 10, 7)))
+    inc = next(i for i in incs if i["site"] == "blake.sandia.gov" and i["kind"] == "numerical")
+    ev = investigate.investigate(inc, ds, repos, store, use_api=False)
+    alb = ev["code"]["albany"]
+    assert alb["status"] == "changed" and alb["n_commits"] == 3
+    top = alb["units"][0]
+    assert top["pr"] == 1222 and top["pr_source"] == "PR head match"
+    assert top["signals"]["changes_test_values"]  # PR #1222 also updates other tests' reference values
+    tri = {u["pr"]: u for u in ev["code"]["trilinos"]["units"]}
+    assert set(tri) == {15757, 15759} and tri[15759]["signals"]["source_files"] == 0
+    pt = ev["perf_tests"]
+    assert pt["to"].startswith("e1d1b5774")
+    assert "perf_tests/humboldt-1-10km/input_cop_fea.yaml" in pt["touches_failing_definitions"]
+    text = investigate.render(ev)
+    assert "PR #1222" in text and "points to the Albany change" in text
+    # cached by commit range
+    assert store.get_investigation(next(iter(store._q("SELECT range_key FROM investigations")))["range_key"])

@@ -1,0 +1,478 @@
+{
+ "schema_version": 2,
+ "project": "Albany",
+ "project_id": "688",
+ "cdash_url": "https://my.cdash.org",
+ "repositories": [
+  "https://github.com/sandialabs/Albany.git"
+ ],
+ "date": "2026-10-04",
+ "window_start": "2026-10-03T21:00:00-04:00",
+ "window_end": "2026-10-04T21:00:00-04:00",
+ "complete": true,
+ "fetched_at": "2026-10-11T14:14:53-04:00",
+ "builds": [
+  {
+   "id": "4227000",
+   "name": "Albany-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release",
+   "type": "Nightly",
+   "stamp": "20261004-0100-Nightly",
+   "site": "blake.sandia.gov",
+   "site_id": "67285",
+   "start": "2026-10-03T21:45:01-04:00",
+   "end": "2026-10-03T22:01:05-04:00",
+   "submitted": "2026-10-03T21:45:45-04:00",
+   "os": "Linux 4.18.0-553.77.1.el8_10.x86_64 x86_64",
+   "compiler": null,
+   "configure_errors": 0,
+   "configure_warnings": 2,
+   "configure_duration_s": 44,
+   "build_errors": 0,
+   "build_warnings": 3,
+   "build_duration_s": 295,
+   "tests_passed": 240,
+   "tests_failed": 0,
+   "tests_not_run": 0,
+   "tests_time_status_failed": 0,
+   "test_duration_s": 625,
+   "configure_command": "\"/projects/x86-64-icelake-rocky8/utilities/cmake/3.31.8/gcc/8.5.0/base/bmmrynz/bin/cmake\" \"-DALBANY_TRILINOS_DIR:FILEPATH=/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc\" \"-DCMAKE_CXX_COMPILER:FILEPATH=mpicxx\" \"-DCMAKE_C_COMPILER:FILEPATH=mpicc\" \"-DCMAKE_CXX_FLAGS:STRING='-std=gnu++11 -fext-numeric-literals -Wno-use-after-free'\" \"-DENABLE_LANDICE:BOOL=ON\" \"-DENABLE_DEMO_PDES:BOOL=ON\" \"-DALBANY_CTEST_TIMEOUT=500\" \"-DENABLE_CHECK_FPE:BOOL=OFF\" \"-DALBANY_MPI_EXEC_TRAILING_OPTIONS='--map-by core'\" \"-DENABLE_OMEGAH:BOOL=ON\" \"-DENABLE_MESHFIELDS:BOOL=ON\" \"-DENABLE_ALBANY_PYTHON:BOOL=ON\" \"-DPYTHON_EXECUTABLE='/home/projects/albany/tpls/python/gcc/12.2.0/openmpi/4.1.5/gcc-env/bin/python'\" \"-DCMAKE_INSTALL_PREFIX:PATH=/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbanyReleaseInstallGcc\" \"-DBUILD_SHARED_LIBS:BOOL=ON\" \"-DENABLE_MPAS_INTERFACE:BOOL=ON\" \"-GUnix Makefiles\" \"-S/home/projects/albany/nightlyCDashAlbanyBlake/repos-gcc/Albany\" \"-B/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildReleaseGcc\"",
+   "configure_return": 0,
+   "url": "https://my.cdash.org/builds/4227000",
+   "versions": {
+    "trilinos_commit": "609752a8d89",
+    "albany_commit": "d0b0c46dd",
+    "albany_branch": "master",
+    "compiler": "GNU 12.2.0",
+    "fad_type": "DFad"
+   },
+   "notes": [],
+   "build_error_samples": [
+    {
+     "type": "WARNING",
+     "sourceFile": "",
+     "sourceLine": 0,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "gmake[2]: warning:  Clock skew detected.  Your build may be incomplete.\n[ 98%] Built target albanyPyInterface\ngmake[2]: Warning: File 'pyAlbany/src/libalbanyPyInterface.so' has modification time 14 s in the future\n[ 99%] Building CXX object pyAlbany/src/CMakeFiles/AlbanyInterface.dir/Albany_Pybind11_Comm.cpp.o\n[ 99%] Building CXX object pyAlbany/src/CMakeFiles/AlbanyInterface.dir/Albany_Pybind11_ParallelEnv.cpp.o\n[ 99%] Building CXX object pyAlbany/src/CMakeFiles/AlbanyInterface.dir/Albany_Pybind11.cpp.o\n[ 99%] Building CXX object pyAlbany/src/CMakeFiles/AlbanyInterface.dir/Albany_Pybind11_ParameterList.cpp.o\n[ 99%] Building CXX object pyAlbany/src/CMakeFiles/AlbanyInterface.dir/Albany_Pybind11_Timer.cpp.o\n[100%] Building CXX object pyAlbany/src/CMakeFiles/AlbanyInterface.dir/Albany_Pybind11_Tpetra.cpp.o\n[100%] Linking CXX shared module AlbanyInterface.so\nlto-wrapper: warning: using serial compilation of 11 LTRANS jobs\nlto-wrapper: note: see the '-flto' option documentation for more information\nIn function 'find',\n    inlined from 'find' at /projects/x86-64-icelake-rocky8/compilers/gcc/12.2.0/gcc/8.5.0/base/pcw2a6a/lib/gcc/x86_64-pc-linux-gnu/12.2.0/../../../../include/c++/12.2.0/bits/basic_string.tcc:692:41,\n    inlined from 'find_first_of' at /projects/x86-64-icelake-rocky8/compilers/gcc/12.2.0/gcc/8.5.0/base/pcw2a6a/lib/gcc/x86_64-pc-linux-gnu/12.2.0/../../../../include/c++/12.2.0/bits/basic_string.h:2844:26,\n    inlined from 'accumulatedTime' at /home/projects/albany/nigh",
+     "stdError": "lto-wrapper: warning: using serial compilation of 11 LTRANS jobs",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "/home/projects/x86-64-icelake-rocky8/compilers/gcc/12.2.0/gcc/8.5.0/base/pcw2a6a/include/c++/12.2.0/bits/char_traits.h",
+     "sourceLine": 407,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/projects/x86-64-icelake-rocky8/compilers/gcc/12.2.0/gcc/8.5.0/base/pcw2a6a/lib/gcc/x86_64-pc-linux-gnu/12.2.0/../../../../include/c++/12.2.0/bits/char_traits.h:407:62: warning: '__builtin_memchr' specified bound [9223372036854775808, 18446744071562067967] exceeds maximum object size 9223372036854775807 [-Wstringop-overread]\n  407 |         return static_cast<const char_type*>(__builtin_memchr(__s, __a, __n));\n      |                                                              ^\nIn function 'operator==',\n    inlined from 'accumulatedTime' at /home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/Teuchos_StackedTimer.hpp:418:23:\n",
+     "stdError": "/projects/x86-64-icelake-rocky8/compilers/gcc/12.2.0/gcc/8.5.0/base/pcw2a6a/lib/gcc/x86_64-pc-linux-gnu/12.2.0/../../../../include/c++/12.2.0/bits/char_traits.h:407:62: warning: '__builtin_memchr' specified bound [9223372036854775808, 18446744071562067967] exceeds maximum object size 9223372036854775807 [-Wstringop-overread]",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "/home/projects/x86-64-icelake-rocky8/compilers/gcc/12.2.0/gcc/8.5.0/base/pcw2a6a/include/c++/12.2.0/bits/basic_string.h",
+     "sourceLine": 3601,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/projects/x86-64-icelake-rocky8/compilers/gcc/12.2.0/gcc/8.5.0/base/pcw2a6a/lib/gcc/x86_64-pc-linux-gnu/12.2.0/../../../../include/c++/12.2.0/bits/basic_string.h:3601:27: note: source object allocated here\n 3601 |     { return __lhs.compare(__rhs) == 0; }\n      |                           ^\nCopy /.../build-gcc/AlbBuildReleaseGcc/src/AlbanyInterface.so\ngmake[2]: warning:  Clock skew detected.  Your build may be incomplete.\n[100%] Built target AlbanyInterface\ngmake[1]: warning:  Clock skew detected.  Your build may be incomplete.\nInstall the project...\n-- Install configuration: \"RELEASE\"\n-- Installing: /.../build-gcc/AlbanyReleaseInstallGcc/lib64/cmake/Omega_h/Omega_h-MPI-target.cmake\n-- Installing: /.../build-gcc/AlbanyReleaseInstallGcc/lib64/cmake/Omega_h/Omega_h-ZLIB-target.cmake",
+     "stdError": "/projects/x86-64-icelake-rocky8/compilers/gcc/12.2.0/gcc/8.5.0/base/pcw2a6a/lib/gcc/x86_64-pc-linux-gnu/12.2.0/../../../../include/c++/12.2.0/bits/basic_string.h:3601:27: note: source object allocated here",
+     "exitCondition": null
+    }
+   ]
+  },
+  {
+   "id": "4228765",
+   "name": "AlbanyPerfTests-frontier-sfad",
+   "type": "Nightly",
+   "stamp": "20261004-0100-Nightly",
+   "site": "frontier",
+   "site_id": "88290",
+   "start": "2026-10-04T01:27:57-04:00",
+   "end": "2026-10-04T01:39:18-04:00",
+   "submitted": "2026-10-04T01:28:16-04:00",
+   "os": "Linux 6.4.0-150700.53.78-default x86_64",
+   "compiler": null,
+   "configure_errors": 0,
+   "configure_warnings": 7,
+   "configure_duration_s": 19,
+   "build_errors": 0,
+   "build_warnings": 0,
+   "build_duration_s": 0,
+   "tests_passed": 21,
+   "tests_failed": 4,
+   "tests_not_run": 0,
+   "tests_time_status_failed": 0,
+   "test_duration_s": 661,
+   "configure_command": "\"/sw/frontier/spack-envs/core-25.03/opt/gcc-13.2/cmake-4.1.0-7wlh5k2uuohbqd45l7elkdxdyw7h3tu5/bin/cmake\" \"-Wno-dev\" \"-DALIPT_BUILD_FRONTIER:BOOL=ON\" \"-DTRILINOS_DIR:FILEPATH=/lustre/orion/cli193/proj-shared/automated_testing/rocm/builds/TrilinosInstall\" \"-DSFAD12_EXE_DIR:FILEPATH=/lustre/orion/cli193/proj-shared/automated_testing/rocm/builds/AlbanyInstallSfad12/bin\" \"-DSFAD24_EXE_DIR:FILEPATH=/lustre/orion/cli193/proj-shared/automated_testing/rocm/builds/AlbanyInstallSfad24/bin\" \"-DMALI_EXE_DIR:FILEPATH=/lustre/orion/cli193/proj-shared/automated_testing/rocm/builds/mali\" \"-DMESH_FILE_DIR:FILEPATH=/ccs/proj/cli193/automated_testing/ali-perf-tests-meshes\" \"-DCMAKE_BUILD_TYPE:STRING=RELEASE\" \"-DCMAKE_VERBOSE_MAKEFILE:BOOL=OFF\" \"-GUnix Makefiles\" \"-S/lustre/orion/cli193/scratch/jwatkins/nightlyCDashFrontier/repos/ali-perf-tests\" \"-B/lustre/orion/cli193/scratch/jwatkins/nightlyCDashFrontier/build/ALIPerfTestsBuild\"",
+   "configure_return": 0,
+   "url": "https://my.cdash.org/builds/4228765",
+   "versions": {
+    "trilinos_commit": "b3fa71fbda4",
+    "albany_commit": "94618f897",
+    "albany_branch": "master",
+    "compiler": "Clang 18.0.0",
+    "fad_type": "SFad12"
+   },
+   "notes": [],
+   "build_error_samples": []
+  },
+  {
+   "id": "4230184",
+   "name": "AlbanyPerfTests-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release-sfad",
+   "type": "Nightly",
+   "stamp": "20261004-0100-Nightly",
+   "site": "blake.sandia.gov",
+   "site_id": "67285",
+   "start": "2026-10-04T05:03:03-04:00",
+   "end": "2026-10-04T05:45:01-04:00",
+   "submitted": "2026-10-04T05:03:22-04:00",
+   "os": "Linux 4.18.0-553.77.1.el8_10.x86_64 x86_64",
+   "compiler": null,
+   "configure_errors": 0,
+   "configure_warnings": 7,
+   "configure_duration_s": 18,
+   "build_errors": 0,
+   "build_warnings": 0,
+   "build_duration_s": 0,
+   "tests_passed": 34,
+   "tests_failed": 3,
+   "tests_not_run": 3,
+   "tests_time_status_failed": 0,
+   "test_duration_s": 2498,
+   "configure_command": "\"/projects/x86-64-icelake-rocky8/utilities/cmake/3.31.8/gcc/8.5.0/base/bmmrynz/bin/cmake\" \"-Wno-dev\" \"-DALIPT_BUILD_BLAKE:BOOL=ON\" \"-DTRILINOS_DIR:FILEPATH=/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc\" \"-DSFAD6_EXE_DIR:FILEPATH=/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildGccSFad6/src\" \"-DSFAD12_EXE_DIR:FILEPATH=/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildGccSFad12/src\" \"-DSFAD16_EXE_DIR:FILEPATH=/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildGccSFad16/src\" \"-DSFAD24_EXE_DIR:FILEPATH=/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildGccSFad24/src\" \"-DMALI_EXE_DIR:FILEPATH=/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/MALIReleaseInstallGcc\" \"-DMESH_FILE_DIR:FILEPATH=/home/projects/albany/ali-perf-tests-meshes\" \"-DCMAKE_BUILD_TYPE:STRING=RELEASE\" \"-DBUILD_SHARED_LIBS:BOOL=ON\" \"-DCMAKE_VERBOSE_MAKEFILE:BOOL=OFF\" \"-GUnix Makefiles\" \"-S/home/projects/albany/nightlyCDashAlbanyBlake/aliPerfTests/nightlyCDash/repos/ali-perf-tests\" \"-B/home/projects/albany/nightlyCDashAlbanyBlake/aliPerfTests/nightlyCDash/build/ALIPerfTestsBuild\"",
+   "configure_return": 0,
+   "url": "https://my.cdash.org/builds/4230184",
+   "versions": {
+    "trilinos_commit": "609752a8d89",
+    "albany_commit": "d0b0c46dd",
+    "albany_branch": "master",
+    "compiler": "GNU 12.2.0",
+    "fad_type": "SFad12"
+   },
+   "notes": [],
+   "build_error_samples": []
+  }
+ ],
+ "tests": [
+  {
+   "id": "514856117",
+   "name": "LandIce_FO_Dome_Ascii",
+   "build_id": "4227000",
+   "build_name": "Albany-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release",
+   "site": "blake.sandia.gov",
+   "status": "PASSED",
+   "details": "Completed",
+   "time_s": 4.07,
+   "cdash_mean_s": 4.15,
+   "cdash_std_s": 0.84,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.981,
+   "labels": [
+    "Forward",
+    "Serial",
+    "LandIce"
+   ],
+   "measurements": {
+    "Processors": "1"
+   },
+   "command": "/home/projects/x86-64-icelake-rocky8/external-packages/openmpi/4.1.5/gcc/12.2.0/bin/mpiexec \"-np\" \"1\" \"--map-by\" \"core\" \"/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildReleaseGcc/src/Albany\" \"input_fo_dome_ascii.yaml\"",
+   "path": "./tests/landIce/AsciiMeshes/Dome",
+   "output_chars": 62628,
+   "output_truncated": false
+  },
+  {
+   "id": "514856119",
+   "name": "landIce_EllipticMockModel_fwd",
+   "build_id": "4227000",
+   "build_name": "Albany-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release",
+   "site": "blake.sandia.gov",
+   "status": "PASSED",
+   "details": "Completed",
+   "time_s": 0.56,
+   "cdash_mean_s": 0.58,
+   "cdash_std_s": 0.84,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.966,
+   "labels": [
+    "LandIce",
+    " Forward"
+   ],
+   "measurements": {
+    "Processors": "1"
+   },
+   "command": "/home/projects/x86-64-icelake-rocky8/external-packages/openmpi/4.1.5/gcc/12.2.0/bin/mpiexec \"-np\" \"4\" \"--map-by\" \"core\" \"/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildReleaseGcc/src/Albany\" \"input_slab_mockmodel_fwd.yaml\"",
+   "path": "./tests/landIce/EllipticMockModel",
+   "output_chars": 45133,
+   "output_truncated": false
+  },
+  {
+   "id": "514856239",
+   "name": "corePDEs_SteadyHeat2D_RegressFail",
+   "build_id": "4227000",
+   "build_name": "Albany-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release",
+   "site": "blake.sandia.gov",
+   "status": "PASSED",
+   "details": "Completed (Completed)",
+   "time_s": 2.5,
+   "cdash_mean_s": 2.5,
+   "cdash_std_s": 0.84,
+   "time_status": "PASSED",
+   "ratio_to_mean": 1.0,
+   "labels": [
+    "Basic",
+    "Forward",
+    "RegressFail"
+   ],
+   "measurements": {
+    "Exit Value": "2",
+    "Processors": "1"
+   },
+   "command": "/home/projects/x86-64-icelake-rocky8/external-packages/openmpi/4.1.5/gcc/12.2.0/bin/mpiexec \"-np\" \"1\" \"--map-by\" \"core\" \"/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildReleaseGcc/src/Albany\" \"input_RegressFail.yaml\"",
+   "path": "./tests/corePDEs/SteadyHeat2D",
+   "output_chars": 24352,
+   "output_truncated": false
+  },
+  {
+   "id": "514856289",
+   "name": "PyAlbany_ExtremeEvent",
+   "build_id": "4227000",
+   "build_name": "Albany-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release",
+   "site": "blake.sandia.gov",
+   "status": "PASSED",
+   "details": "Completed",
+   "time_s": 4.03,
+   "cdash_mean_s": 4.1,
+   "cdash_std_s": 0.84,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.983,
+   "labels": [],
+   "measurements": {
+    "Processors": "1"
+   },
+   "command": "/home/projects/x86-64-icelake-rocky8/external-packages/openmpi/4.1.5/gcc/12.2.0/bin/mpiexec \"-np\" \"1\" \"--map-by\" \"core\" \"/home/projects/albany/tpls/python/gcc/12.2.0/openmpi/4.1.5/gcc-env/bin/python\" \"/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildReleaseGcc/pyAlbany/tests/extremeEvent/thermal_steady.py\"",
+   "path": "./pyAlbany/tests/extremeEvent",
+   "output_chars": 370579,
+   "output_truncated": false
+  },
+  {
+   "id": "515052595",
+   "name": "ant-8-30km_pop_np16",
+   "build_id": "4228765",
+   "build_name": "AlbanyPerfTests-frontier-sfad",
+   "site": "frontier",
+   "status": "PASSED",
+   "details": "Completed",
+   "time_s": 4.66,
+   "cdash_mean_s": 4.28,
+   "cdash_std_s": 0.86,
+   "time_status": "PASSED",
+   "ratio_to_mean": 1.089,
+   "labels": [
+    "pop"
+   ],
+   "measurements": {
+    "Processors": "1"
+   },
+   "command": "/usr/bin/bash \"-lc\" \"srun --ntasks=16 --ntasks-per-node=8 --gpus-per-task=1 --gpu-bind=closest /lustre/orion/cli193/proj-shared/automated_testing/rocm/builds/AlbanyInstallSfad12/bin/Albany input_pop.yaml \"",
+   "path": "./perf_tests/ant-8-30km",
+   "output_chars": 1117,
+   "output_truncated": true
+  },
+  {
+   "id": "515052602",
+   "name": "green-1-10km_pop_np16",
+   "build_id": "4228765",
+   "build_name": "AlbanyPerfTests-frontier-sfad",
+   "site": "frontier",
+   "status": "PASSED",
+   "details": "Completed",
+   "time_s": 12.21,
+   "cdash_mean_s": 12.52,
+   "cdash_std_s": 0.85,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.975,
+   "labels": [
+    "pop"
+   ],
+   "measurements": {
+    "Processors": "1"
+   },
+   "command": "/usr/bin/bash \"-lc\" \"srun --ntasks=16 --ntasks-per-node=8 --gpus-per-task=1 --gpu-bind=closest /lustre/orion/cli193/proj-shared/automated_testing/rocm/builds/AlbanyInstallSfad12/bin/Albany input_pop.yaml \"",
+   "path": "./perf_tests/green-1-10km",
+   "output_chars": 1117,
+   "output_truncated": true
+  },
+  {
+   "id": "515052609",
+   "name": "humboldt-1-10km_cop_fea_np16",
+   "build_id": "4228765",
+   "build_name": "AlbanyPerfTests-frontier-sfad",
+   "site": "frontier",
+   "status": "PASSED",
+   "details": "Completed",
+   "time_s": 6.23,
+   "cdash_mean_s": 6.53,
+   "cdash_std_s": 0.85,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.954,
+   "labels": [],
+   "measurements": {
+    "Processors": "1"
+   },
+   "command": "/usr/bin/bash \"-lc\" \"srun --ntasks=16 --ntasks-per-node=8 --gpus-per-task=1 --gpu-bind=closest /lustre/orion/cli193/proj-shared/automated_testing/rocm/builds/AlbanyInstallSfad24/bin/Albany input_cop_fea.yaml \"",
+   "path": "./perf_tests/humboldt-1-10km",
+   "output_chars": 1117,
+   "output_truncated": true
+  },
+  {
+   "id": "515332049",
+   "name": "ant-8-30km_pop_np96",
+   "build_id": "4230184",
+   "build_name": "AlbanyPerfTests-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release-sfad",
+   "site": "blake.sandia.gov",
+   "status": "PASSED",
+   "details": "Completed",
+   "time_s": 2.31,
+   "cdash_mean_s": 2.37,
+   "cdash_std_s": 0.84,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.975,
+   "labels": [
+    "pop"
+   ],
+   "measurements": {
+    "Processors": "1"
+   },
+   "command": "/usr/bin/bash \"-lc\" \"mpirun -n 96 --map-by core /home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildGccSFad12/src/Albany input_pop.yaml \"",
+   "path": "./perf_tests/ant-8-30km",
+   "output_chars": 1117,
+   "output_truncated": true
+  },
+  {
+   "id": "515332061",
+   "name": "green-1-10km_vel_gpu_np96",
+   "build_id": "4230184",
+   "build_name": "AlbanyPerfTests-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release-sfad",
+   "site": "blake.sandia.gov",
+   "status": "FAILED",
+   "details": "Completed (Failed)",
+   "time_s": 100.93,
+   "cdash_mean_s": 130.4,
+   "cdash_std_s": 10.86,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.774,
+   "labels": [],
+   "measurements": {
+    "Exit Value": "137",
+    "Processors": "1"
+   },
+   "command": "/usr/bin/bash \"-lc\" \"mpirun -n 96 --map-by core /home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildGccSFad12/src/Albany input_vel_gpu.yaml \"",
+   "path": "./perf_tests/green-1-10km",
+   "output_chars": 16543,
+   "output_truncated": false
+  },
+  {
+   "id": "515332070",
+   "name": "humboldt-1-10km_cop_fea_np96",
+   "build_id": "4230184",
+   "build_name": "AlbanyPerfTests-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release-sfad",
+   "site": "blake.sandia.gov",
+   "status": "PASSED",
+   "details": "Completed",
+   "time_s": 12.04,
+   "cdash_mean_s": 12.06,
+   "cdash_std_s": 0.84,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.998,
+   "labels": [],
+   "measurements": {
+    "Processors": "1"
+   },
+   "command": "/usr/bin/bash \"-lc\" \"mpirun -n 96 --map-by core /home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildGccSFad24/src/Albany input_cop_fea.yaml \"",
+   "path": "./perf_tests/humboldt-1-10km",
+   "output_chars": 1117,
+   "output_truncated": true
+  },
+  {
+   "id": "515332074",
+   "name": "humboldt-1-10km_cop_if2_slu_np96",
+   "build_id": "4230184",
+   "build_name": "AlbanyPerfTests-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release-sfad",
+   "site": "blake.sandia.gov",
+   "status": "PASSED",
+   "details": "Completed",
+   "time_s": 109.88,
+   "cdash_mean_s": 110.03,
+   "cdash_std_s": 0.84,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.999,
+   "labels": [],
+   "measurements": {
+    "Processors": "1"
+   },
+   "command": "/usr/bin/bash \"-lc\" \"mpirun -n 96 --map-by core /home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildGccSFad24/src/Albany input_cop_if2_slu.yaml \"",
+   "path": "./perf_tests/humboldt-1-10km",
+   "output_chars": 1117,
+   "output_truncated": true
+  },
+  {
+   "id": "515332075",
+   "name": "humboldt-1-10km_cop_fro_slu_np96",
+   "build_id": "4230184",
+   "build_name": "AlbanyPerfTests-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release-sfad",
+   "site": "blake.sandia.gov",
+   "status": "PASSED",
+   "details": "Completed",
+   "time_s": 96.11,
+   "cdash_mean_s": 96.39,
+   "cdash_std_s": 0.85,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.997,
+   "labels": [],
+   "measurements": {
+    "Processors": "1"
+   },
+   "command": "/usr/bin/bash \"-lc\" \"mpirun -n 96 --map-by core /home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildGccSFad24/src/Albany input_cop_fro_slu.yaml \"",
+   "path": "./perf_tests/humboldt-1-10km",
+   "output_chars": 1117,
+   "output_truncated": true
+  }
+ ],
+ "sites": {
+  "blake.sandia.gov": {
+   "processorVendor": "GenuineIntel",
+   "processorModelName": "Intel(R) Xeon(R) Platinum 8468",
+   "numberLogicalCpus": 192,
+   "numberPhysicalCpus": 96,
+   "totalPhysicalMemory": 257578,
+   "processorClockFrequency": 3800,
+   "description": null
+  },
+  "pm-gpu": {
+   "processorVendor": "AuthenticAMD",
+   "processorModelName": null,
+   "numberLogicalCpus": 128,
+   "numberPhysicalCpus": 64,
+   "totalPhysicalMemory": 257232,
+   "processorClockFrequency": 2450,
+   "description": null
+  },
+  "pm-cpu": {
+   "processorVendor": "AuthenticAMD",
+   "processorModelName": null,
+   "numberLogicalCpus": 256,
+   "numberPhysicalCpus": 128,
+   "totalPhysicalMemory": 515136,
+   "processorClockFrequency": 3143,
+   "description": null
+  },
+  "frontier": {
+   "processorVendor": "AuthenticAMD",
+   "processorModelName": "AMD EPYC 7763 64-Core Processor",
+   "numberLogicalCpus": 128,
+   "numberPhysicalCpus": 64,
+   "totalPhysicalMemory": 514376,
+   "processorClockFrequency": 2445,
+   "description": null
+  }
+ }
+}

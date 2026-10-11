@@ -63,6 +63,36 @@ def _trilinos_package(path: str) -> str | None:
     return m.group(1).lower() if m else None
 
 
+_QUOTED = re.compile(r"[\'\u2018]([A-Za-z_][\w:<>,]*)[\'\u2019]")
+_SRCFILE = re.compile(r"([\w.+-]+\.(?:hpp|hh|h|cpp|cc|cxx|inl|cmake))\b")
+_COMMON = {"int", "double", "char", "void", "bool", "auto", "const", "this", "struct", "class", "operator", "std",
+           "size_t", "Device", "Kokkos", "Serial", "HostSpace"}
+
+
+def _build_errors(ds: DayStore, inc: dict, limit: int = 6) -> dict:
+    """Compile errors of the first failing build, and the identifiers/files they name (for matching PR diffs)."""
+    ff = inc["transitions"][0]["first_fail"]
+    b = ds.build(date.fromisoformat(ff["day"]), ff["build_id"])
+    if not b or not b.get("build_errors"):
+        return {}
+    samples = b.get("build_error_samples") or []
+    errors, idents, files = [], set(), set()
+    for e in samples:
+        text = (e.get("stdError") or "") + "\n" + (e.get("stdOutput") or "")
+        for line in text.splitlines():
+            if " error: " in line or " note: " in line:
+                idents.update(t.split("::")[-1] for t in _QUOTED.findall(line))
+                idents.update(t for t in _QUOTED.findall(line) if "::" in t)
+                files.update(_SRCFILE.findall(line))
+        if e.get("type") == "ERROR" and len(errors) < limit:
+            first = next((ln for ln in (e.get("stdError") or e.get("stdOutput") or "").splitlines() if "error" in ln),
+                         (e.get("stdError") or "")[:300])
+            errors.append({"file": e.get("sourceFile"), "line": e.get("sourceLine"), "message": first.strip()[:300]})
+    idents = {i for i in idents if len(i) > 3 and i not in _COMMON}
+    return {"build_id": b["id"], "count": b["build_errors"], "errors": errors, "identifiers": sorted(idents),
+            "files": sorted(files)}
+
+
 def _pr_units(first_parent: list[Commit]) -> list[dict]:
     """Group the first-parent line of a range into PR units: a merge commit is one PR (its second-parent
     history is the PR); other commits are grouped by attributed PR number (rebase/squash merges) or stand alone."""
@@ -78,7 +108,7 @@ def _pr_units(first_parent: list[Commit]) -> list[dict]:
 
 
 def _range_evidence(repos: Repos, name: str, base: str | None, head: str | None, area: list[str],
-                    enabled: set[str] | None, use_api: bool) -> dict:
+                    enabled: set[str] | None, use_api: bool, build_errors: dict | None = None) -> dict:
     repo = repos[name]
     ev: dict = {"repo": name, "slug": repo.spec.slug, "from": base, "to": head}
     if not base or not head:
@@ -133,6 +163,18 @@ def _range_evidence(repos: Repos, name: str, base: str | None, head: str | None,
             sig["packages"] = pkgs
             if enabled is not None:
                 sig["enabled"] = [pk for pk in pkgs if any(e.startswith(pk) or pk.startswith(e) for e in enabled)]
+        if build_errors and build_errors.get("identifiers"):
+            hit_files = sorted({p for p in paths if p.split("/")[-1] in build_errors["files"]})
+            hit_ids: list[str] = []
+            if source and len(source) <= 80:
+                try:
+                    first = u["commits"][-1]
+                    diff = repo.diff(first.parents[0] if first.parents else b, u["commits"][0].sha, source, context=0)
+                except (GitError, IndexError):
+                    diff = ""
+                changed = "\n".join(ln for ln in diff[:400000].splitlines() if ln[:1] in "+-")
+                hit_ids = [i for i in build_errors["identifiers"] if re.search(rf"\b{re.escape(i)}\b", changed)]
+            sig["matches_build_errors"] = {"files": hit_files, "identifiers": hit_ids}
         unit = {"pr": u["pr"], "pr_source": u["pr_source"], "_all_paths": paths,
                 "commits": [{"sha": c.short, "subject": c.subject, "author": c.author, "date": c.commit_date}
                             for c in u["commits"]],
@@ -203,6 +245,11 @@ def _score(name: str, unit: dict) -> float:
             score += 2 * min(len(s["enabled"]), 2)
         elif s.get("packages"):
             score += 1
+    m = s.get("matches_build_errors") or {}
+    if m.get("files"):
+        score += 5
+    if m.get("identifiers"):
+        score += 3
     if s.get("source_files", 0) == 0:
         score -= 3
     score += 0.5 * len(s.get("keywords", []))
@@ -246,16 +293,19 @@ def investigate(inc: dict, ds: DayStore, repos: Repos, store=None, use_api: bool
     first = inc["transitions"][0]
     ff = Run.from_dict(first["first_fail"])
     area = _area_for(ff)
+    berr = _build_errors(ds, inc) if inc["kind"] == "build_broken" else {}
     rk = range_key({k: v for k, v in ranges.items() if k != "ali-perf-tests"}) + f"|area:{','.join(area)}"
+    if berr:
+        rk += "|errors:" + ",".join(berr["identifiers"][:20] + berr["files"][:20])
     cached = store.get_investigation(rk) if (store and not refresh) else None
     if cached:
         code = cached
     else:
         enabled = _enabled_packages(ds, date.fromisoformat(ff.day), ff.key.site)
         code = {"albany": _range_evidence(repos, "albany", ranges["albany"]["from"], ranges["albany"]["to"], area,
-                                          None, use_api),
+                                          None, use_api, berr),
                 "trilinos": _range_evidence(repos, "trilinos", ranges["trilinos"]["from"], ranges["trilinos"]["to"],
-                                            area, enabled, use_api),
+                                            area, enabled, use_api, berr),
                 "trilinos_enabled_packages_known": enabled is not None}
         if store and all(code[k].get("status") in ("changed", "unchanged") for k in ("albany", "trilinos")):
             store.put_investigation(rk, code)
@@ -300,6 +350,7 @@ def investigate(inc: dict, ds: DayStore, repos: Repos, store=None, use_api: bool
     evidence = {"incident": inc["id"], "title": inc["title"], "kind": inc["kind"], "site": inc["site"],
                 "build": inc["build"], "n_tests": inc["n_tests"], "code_changed": inc["code_changed"],
                 "code": code, "perf_tests": _perf_tests_window(repos, inc, def_paths), "definitions": defs,
+                "build_errors": berr,
                 "stability": first.get("stability", {}), "config_changes": first.get("config_changes", [])}
     evidence["summary"] = summarize(evidence)
     return evidence
@@ -311,6 +362,18 @@ def summarize(ev: dict) -> list[str]:
     if ev["code_changed"] is False:
         out.append("Neither Albany nor Trilinos changed between the last passing and first failing run: "
                    "a code change in these repositories cannot explain it (look at environment, machine, inputs).")
+    be = ev.get("build_errors") or {}
+    if be:
+        out.append(f"Build {be['build_id']} has {be['count']} build errors, e.g. "
+                   + " | ".join(f"{e['file']}:{e['line']}: {e['message'][-160:]}" for e in be["errors"][:2]))
+        for name in ("albany", "trilinos"):
+            for u in ev["code"][name].get("units", []):
+                m = u["signals"].get("matches_build_errors") or {}
+                if m.get("files") or m.get("identifiers"):
+                    out.append(f"{name} PR #{u['pr']} changes "
+                               + (f"files named in the compile errors ({', '.join(m['files'])})" if m.get("files") else "")
+                               + (" and " if m.get("files") and m.get("identifiers") else "")
+                               + (f"code mentioning {', '.join(m['identifiers'])}" if m.get("identifiers") else ""))
     st = ev.get("stability") or {}
     if st.get("inference"):
         out.append(f"Stability: {st['inference']}.")
@@ -333,6 +396,8 @@ def summarize(ev: dict) -> list[str]:
                 s = u["signals"]
                 if s.get("source_files", 0) == 0:
                     out.append(f"trilinos PR #{u['pr']}: only tests/CI/docs changed, cannot change Albany results.")
+                elif not s.get("packages"):
+                    out.append(f"trilinos PR #{u['pr']}: changes no package sources (only top-level files).")
                 elif "enabled" in s and not s["enabled"]:
                     out.append(f"trilinos PR #{u['pr']}: touches {', '.join(s['packages'])}, not enabled in "
                                f"Albany's Trilinos build on this site.")
@@ -367,6 +432,9 @@ def render(ev: dict, max_units: int = 6) -> str:
                 sig.append(f"edits Test Values in {len(s['changes_test_values'])} files")
             if s.get("touches_failing_definitions"):
                 sig.append("edits the failing test's own input file")
+            m = s.get("matches_build_errors") or {}
+            if m.get("files") or m.get("identifiers"):
+                sig.append("matches compile errors: " + ", ".join(m.get("files", []) + m.get("identifiers", [])))
             if "area_files" in s:
                 sig.append(f"{s['area_files']} files in the tests' code area")
             if "packages" in s:
@@ -399,3 +467,64 @@ def render(ev: dict, max_units: int = 6) -> str:
     lines.append("\nScores are heuristic signal counts, not probabilities. Read the PR descriptions before "
                  "concluding; recommend a human check and, if needed, a git bisect.")
     return "\n".join(lines)
+
+
+# ---- optional LLM judgement (stateless sub-calls, one per suspect PR) ------------------------
+
+JUDGE_SYSTEM = (
+    "You assess whether one code change (a pull request) explains a test failure in the Albany land-ice code "
+    "and its Trilinos dependencies. You get the failure facts and the PR (title, description, files, diff "
+    "excerpt). Be skeptical: a PR that only touches CI, docs or unrelated packages is 'none'. A PR that "
+    "deliberately changes equations/discretisation and also updates other tests' reference values signals an "
+    "intended numerical change. Base every claim on the given text.")
+
+
+def _judge_schema():
+    import pydantic
+
+    class PRJudgement(pydantic.BaseModel):
+        relevance: str = pydantic.Field(description="high | medium | low | none")
+        intended_numerical_change: bool = pydantic.Field(
+            description="the PR deliberately changes computed results (e.g. bug fix in equations)")
+        mechanism: str = pydantic.Field(description="one or two sentences: how this PR could change the result")
+        evidence: list[str] = pydantic.Field(description="short quotes or file names from the input")
+
+    return PRJudgement
+
+
+def judge(ev: dict, repos: Repos, router, max_per_repo: int = 3) -> list[dict]:
+    """Ask the cheap `subcall` model about the top PR units. Returns [{repo, pr, title, judgement}]."""
+    schema = _judge_schema()
+    failure = "\n".join(ev["summary"][:6])
+    t0 = ev.get("definitions", [{}])[0] if ev.get("definitions") else {}
+    out = []
+    for name in ("albany", "trilinos"):
+        r = ev["code"][name]
+        if r.get("status") != "changed":
+            continue
+        repo = repos[name]
+        for u in r["units"][:max_per_repo]:
+            if u["signals"].get("source_files", 0) == 0:
+                out.append({"repo": name, "pr": u["pr"], "title": u.get("title"),
+                            "judgement": {"relevance": "none", "intended_numerical_change": False,
+                                          "mechanism": "only tests/CI/docs changed", "evidence": []}})
+                continue
+            paths = [p for _, p in u["files"] if not NON_SOURCE.search(p)][:6]
+            diff = ""
+            try:
+                c_new, c_old = u["commits"][0]["sha"], u["commits"][-1]["sha"]
+                base = repo.commit(repo.rev(c_old)).parents[0]
+                diff = repo.diff(base, repo.rev(c_new), paths, context=2)[:5000]
+            except (GitError, IndexError, TypeError):
+                pass
+            user = (f"FAILURE ({ev['kind']} in {ev['build']} @ {ev['site']}, {ev['n_tests']} tests):\n{failure}\n"
+                    f"Example test definition: {t0.get('path')} {t0.get('checks')}\n\n"
+                    f"PR #{u['pr']} in {name}: {u.get('title')}\nlabels: {u.get('labels')}\n"
+                    f"description: {u.get('body', '')[:1500]}\nfiles: {[p for _, p in u['files']]}\n"
+                    f"signals: {u['signals']}\n\ndiff excerpt:\n{diff}")
+            try:
+                j = router.call_json("subcall", JUDGE_SYSTEM, user, schema).model_dump()
+            except Exception as exc:  # a failed judgement must not lose the deterministic evidence
+                j = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+            out.append({"repo": name, "pr": u["pr"], "title": u.get("title"), "judgement": j})
+    return out

@@ -1,57 +1,101 @@
-# CDash 问答 Agent（Albany）
+# CDash 分诊 Agent（Albany）
 
-选一个日期，自动从 [my.cdash.org](https://my.cdash.org/index.php?project=Albany) 拉取当天所有 build 和 test，然后通过 [OpenRouter](https://openrouter.ai) 上的模型对这些数据问答。
+从 [my.cdash.org](https://my.cdash.org/index.php?project=Albany) 拉取 Albany 每天的 build 和 test，找出**新出现的失败**（PASSED → FAILED），给出新旧值、差值、机器、commit 对，再到 Albany / Trilinos / ali-perf-tests 三个仓库里查两次 run 之间的 commit、PR 和改动文件，最后由 [OpenRouter](https://openrouter.ai) 上的模型综合证据回答问题。
 
 ## 运行
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 export OPENROUTER_API_KEY=sk-or-v1-...      # 不要写进代码或提交到仓库
-.venv/bin/python agent.py --date 2026-10-03
+.venv/bin/python agent.py --date 2026-10-07
 ```
 
-- REPL 内命令：`/date YYYY-MM-DD` 切换日期，`/refresh` 重新拉取，`/reset` 清空对话，`/quota` 查看今天剩余的免费请求次数，`/quit` 退出。
-- 单次提问：`.venv/bin/python agent.py --date 2026-10-03 -q "今天哪些性能测试失败了？"`
-- 推理强度：`--effort low|medium|high|xhigh|max`（默认 medium）。
-- 每个回答后会显示实际回答的模型、token 用量和费用（免费模型为 $0）。
+- `GITHUB_TOKEN`：放在环境变量或项目根目录的 `.env`（已 gitignore）里，格式 `GITHUB_TOKEN=github_pat_...`。只需要读公开仓库的权限，API 限额从 60 次/小时提到 5000 次/小时。没有 token 也能用，PR 归属会退回本地匹配。
+- **不调用任何模型的分诊报告**：`.venv/bin/python agent.py --triage --date 2026-10-07`（加 `--judge` 会用便宜的子调用模型给嫌疑 PR 打分）。
+- 单次提问：`.venv/bin/python agent.py --date 2026-10-07 -q "10-07 新坏了哪些测试？是哪个改动导致的？"`
+- 离线：`--offline` 只用本地缓存，不访问 CDash / GitHub，也不会覆盖缓存。
+- 测试：`.venv/bin/pip install -r requirements-dev.txt && .venv/bin/pytest -q tests`（离线，用 `tests/fixtures` 里裁剪过的真实数据；需要 git 仓库的测试在没有 `data/repos` 时自动跳过）。
 
-### 模型（默认免费，不需要 credit）
+### REPL 命令
 
-- 默认主模型 `nvidia/nemotron-3-ultra-550b-a55b:free`。主模型报错或被限流时，OpenRouter 会依次尝试 `nvidia/nemotron-3-super-120b-a12b:free` 和 `qwen/qwen3.8-27b:free`（`--fallback-models` 可改，传 `''` 关闭）。
-- 换模型：`--model <id>`（或环境变量 `OPENROUTER_MODEL`）。免费且支持 tools 的模型可以在 [openrouter.ai/models](https://openrouter.ai/models?max_price=0&supported_parameters=tools) 里筛选。
-- 免费额度：每分钟 20 次请求，从未充值的账户每天 50 次（充值过 $10 以上为 1000 次），每天 00:00 UTC 重置。agent 每做一轮工具调用就算一次请求，一个问题通常要 3–10 次。
-- 如果报 404 "data policy"，到 [openrouter.ai/settings/privacy](https://openrouter.ai/settings/privacy) 打开允许免费模型的数据选项，或换一个模型。
-- 只拉数据、不调用模型：`.venv/bin/python snapshot.py 2026-10-03`
+带 * 的命令不调用模型，直接运行确定性代码，免费。
+
+| 命令 | 作用 |
+|---|---|
+| `/new [DATE]` * | 当天新出现的失败，按事件（incident）分组 |
+| `/incidents [STATUS]` * | 已保存的事件（open / explained / needs-human / dismissed / all） |
+| `/incident ID` * | 一个事件的全部细节 |
+| `/investigate ID` * | 这个事件背后的 commit / PR / 文件证据 |
+| `/dismiss ID 原因` * | 标记为不需要处理 |
+| `/remember 文本`、`/notes [词]` * | 存一条以后的会话也能看到的笔记 / 搜索笔记 |
+| `/pending`、`/approve N`、`/reject N` * | 模型提出的写操作（需要人批准才执行；目前还没有写工具） |
+| `/usage`、`/profile` * | 按角色统计的 token 和费用 / 当前用的模型 |
+| `/date D`、`/refresh` | 切换日期（对话保留）/ 重新抓取当天数据 |
+| `/reset`、`/quota`、`/quit` | 清空对话 / 免费额度 / 退出 |
+
+## 模型分工与费用
+
+`--profile` 为每个角色选模型，默认 `free`：
+
+| 角色 | 用途 | free（默认） | paid | opus |
+|---|---|---|---|---|
+| orchestrator | 有记忆的会话：多轮对话 + 工具调用 | `nvidia/nemotron-3-ultra-550b-a55b:free`（备用 super / lightning） | `anthropic/claude-sonnet-5.5` | `anthropic/claude-opus-5.5` |
+| subcall | 无状态：一次 system + user，输出 JSON（给嫌疑 PR 打分） | `nvidia/nemotron-3-super-120b-a12b:free` | `anthropic/claude-haiku-4.5` | 同左 |
+| summarizer | 无状态：压缩旧对话 | 同 subcall | 同左 | 同左 |
+| （不用模型） | 检测、解析、分组、commit 范围、PR 归属、yaml 定位 | — | — | — |
+
+- 付费模型有上限：每次会话 `--session-budget`（默认 $2），每个 UTC 日 `--daily-budget`（默认 $5），超过就停下并提示。每次调用都记在 `data/agent.db`。
+- 对 `anthropic/` 和 `google/gemini` 模型，system prompt 和最新的用户消息会加 `cache_control`，多轮工具调用时前缀走缓存。
+- `--model` / `--effort` 可以覆盖 orchestrator 的模型和推理强度。
+- 免费额度：每分钟 20 次请求；从未充值的账户每天 50 次（充值过 ≥$10 为 1000 次）。agent 每做一轮工具调用就算一次请求。
+- 如果报 404 "data policy"，到 [openrouter.ai/settings/privacy](https://openrouter.ai/settings/privacy) 打开允许免费模型的数据选项。
+
+## 记忆（在程序里实现，模型 API 本身没有状态）
+
+1. **会话记忆**：每一步都把对话历史发给模型。超过预算（约 6 万 token）时，较早的工具结果换成短占位；还不够就让 summarizer 把最早的几轮压成摘要放进 system prompt，再从历史里删掉。
+2. **持久记忆**（`data/agent.db`）：事件及其状态/结论、人的决定、笔记、上一次会话的摘要。每次会话开始时把摘要放进 system prompt，所以新会话知道之前查到了什么、决定了什么；同一个 commit 范围的调查结果会被缓存复用。
+3. **笔记**：模型可以调用 `remember` / `recall`，用户可以用 `/remember` / `/notes`。
 
 ## 结构
 
 | 文件 | 作用 |
 |---|---|
-| `cdash_client.py` | CDash GraphQL 客户端（只读，公开项目无需登录） |
-| `snapshot.py` | 拉取某个 CDash 测试日的全部数据，缓存到 `data/Albany/<date>/` |
-| `daydata.py` | 在快照上做查询、过滤、跨天比较，输出给模型的紧凑文本 |
-| `tools.py` | 把查询函数包装成 OpenAI function-calling 格式的工具（JSON schema 由函数签名和 docstring 自动生成） |
-| `agent.py` | OpenRouter（OpenAI 兼容接口）上的工具调用循环和命令行 |
+| `cdash_client.py` | CDash GraphQL 客户端（只读）；`cdash_time` 修正 CDash 时间戳（见下） |
+| `snapshot.py` | 抓取某个测试日的全部数据，缓存到 `data/Albany/<date>/`（schema v2） |
+| `daydata.py` | 单日查询，给模型的紧凑文本 |
+| `failparse.py` | 确定性解析：回归比较行、response 值、banner / configure 里的 commit、失败分类 |
+| `history.py` | 多日数据：每个 (site, build, test) 每天一个 Run；合并同一 build 里的重复提交；按优先级确定每个测试的 commit；每天的解析结果缓存在 `extracts.json` |
+| `regress.py` | PASSED → FAILED 检测、上次通过的值、之后几天的稳定性、事件分组 |
+| `repos.py` | 本地 partial clone（`data/repos/`）、commit → PR 归属、带缓存的 GitHub API |
+| `perfdata.py` | 从 ali-perf-data 读性能测试的完整日志（CDash 上被截断的值），commit 对不上就不用 |
+| `testdefs.py` | 找到定义测试的 yaml（ali-perf-tests 或 Albany）并解析 `Regression For Response`（逐行解析，为以后的 rebless 做准备） |
+| `investigate.py` | 一个事件的证据包：每个仓库的 PR 单元、文件、信号和排序；可选的子调用打分 |
+| `store.py` | SQLite 持久状态：事件、调查缓存、笔记、会话、决定、待批准操作、用量、HTTP 缓存 |
+| `llm.py` | 按角色路由模型、预算上限、缓存、无状态 JSON 调用 |
+| `memory.py` | 会话压缩、持久记忆摘要、会话结束时的总结 |
+| `tools.py` / `tools_triage.py` | 单日工具 / 分诊工具（`@tool`，带权限等级 read / fetch / memory / write） |
+| `agent.py` | 工具调用循环、写操作审批门、命令行和 REPL |
 
-**测试日的定义**：项目 `nightlyTime` 为 21:00 America/New_York，所以日期 D = D-1 21:00 到 D 21:00（美东时间），与 CDash 网页上 `date=D` 的内容一致。
+新增工具：在 `tools.py` 或 `tools_triage.py` 里写一个带类型标注和 docstring（含 `Args:`）的函数，加上 `@tool`（或 `@tool(level="fetch")`），放进返回列表即可。`level="write"` 的工具不会被模型直接执行，只会生成一条待批准的操作，需要人在 REPL 里 `/approve N`。
 
-**每天的数据**（约 8 秒、28 个 build、1100+ 个 test）：
-- build：site、OS、configure 命令和日志、编译错误样本、test 计数、Albany/Trilinos commit（从程序启动 banner 中解析）
-- test：状态、details、耗时、CDash 历史均值和标准差、label、measurement、完整输出
-- site 硬件信息（CPU 型号、核数、内存）
+## 数据来源与关联方式
 
-**Agent 工具**：`list_builds`、`get_build`、`get_configure_log`、`find_tests`、`get_test`（支持 grep 输出）、`search_outputs`（在当天所有输出中正则搜索）、`slow_tests`、`test_history`（实时查询某个测试过去 N 天的耗时和 commit）、`compare_with_date`（与另一天做 diff）、`cdash_graphql`（只读 GraphQL，兜底用）。
+- **CDash**：每天的 build / test / 输出 / configure 日志。测试日 D = D-1 21:00 到 D 21:00（美东），与 CDash 网页 `date=D` 一致。
+- **测试的 commit**：优先用测试自己的 Albany banner，其次同一次提交（同一 build 里 test id 连续的一批）的多数票，再其次 build 的 configure 日志（`ALBANY_GIT_COMMIT_ID`、`Trilinos_GIT_COMMIT_ID`）。Trilinos 用 develop 分支，Albany 用 master。
+- **ali-perf-tests**：性能测试的 yaml。nightly 在开始跑之前 `git pull`，commit 不会被记录，所以用"run 开始时间之前 master 上最后一个 commit"推断。
+- **ali-perf-data**：性能测试的完整 `LastTest_<stamp>.log.bz2`，文件名对应 CDash build 的 stamp；只有当日志里的 commit 与 CDash 一致时才使用。
+- **PR 归属**：merge / squash 提交信息 → GitHub API `commits/{sha}/pulls`（有缓存）→ 离线时用（作者邮箱、作者时间、标题）匹配 `refs/pull/*/head`（能找到像 Albany #1222 这样 rebase 合入的 PR）。
 
-新增工具：在 `tools.py` 的 `make_tools` 里写一个带类型标注和 docstring（含 `Args:`）的函数，加上 `@tool`，放进返回列表即可。
+## 已知的数据问题（已处理）
 
-## 实现细节
+- CDash GraphQL 返回的时间其实是 UTC，却标成了 `-04:00`（已用 index API 的 epoch 和 CTest 自己的 "Start testing: 03:01 MDT" 核对）。`cdash_time()` 会去掉这个错误的偏移；按天归属在本地用修正后的时间判断。
+- CTest 把**通过**的测试输出截到 1024 字节：Albany 自己的测试大多仍保留 response 值；性能测试没有，要从 ali-perf-data 取。
+- 同一个 build 里可能有同一个测试的多次提交（例如 pm-gpu 先 NOT_RUN 后 FAILED）：取 id 最大且不是 NOT_RUN 的那一次。
+- `corePDEs_SteadyHeat2D_RegressFail` 是故意失败的测试（PASSED，但输出里有 `!=`），只有 FAILED 的测试才会被当成数值失败。
+- 比较的判定与 Albany 源码一致（`RegressionTests::scaledCompare`）：只有 |差| 同时超过 abs tol 和 rel tol ×（两数绝对值的平均）时才算失败；报告里同时给出两个超出倍数。
 
-- Claude 等推理模型在工具调用之间需要把 `reasoning_details` 原样传回，`agent.py` 已处理。
-- 对 `anthropic/` 和 `google/gemini` 模型，system prompt 加了 `cache_control`，工具定义和当天概览会被缓存，多轮工具调用更便宜。
-- 某次请求失败时，这一轮未完成的对话会被丢弃，下一个问题从干净的历史开始。
+## 限制
 
-## 数据限制
-
-- CTest 会把**通过**的测试输出截断到 1024 字节，所以 Teuchos timer、迭代次数、内存报告只在**失败**的测试里有。对通过的测试，性能数据只有总耗时。
-- Perlmutter 上 Cray MPICH 会先打印一大段环境变量，导致通过的测试连 banner 都被截掉；这时 commit 取自同一 build 中失败测试的 banner（取众数），有些 build 因此没有 commit 信息。
-- `cdash_mean_s` / `cdash_std_s` 是 CDash 自己维护的滑动统计，只能作为粗略基线；要判断是否真的变慢，用 `test_history`。
+- agent 不能重新编译或运行测试，给出的是带证据的嫌疑排序和解释，最终由人确认（必要时 `git bisect`）。
+- 更新参考值（rebless）和开 PR 的工具还没有实现；审批门和测试定义定位已经就绪。
+- 机器环境的变化（module、驱动、MPI）不在 git 里，只能通过"commit 没变"、configure / 编译器信息间接判断。

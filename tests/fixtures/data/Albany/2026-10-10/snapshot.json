@@ -1,0 +1,928 @@
+{
+ "schema_version": 2,
+ "project": "Albany",
+ "project_id": "688",
+ "cdash_url": "https://my.cdash.org",
+ "repositories": [
+  "https://github.com/sandialabs/Albany.git"
+ ],
+ "date": "2026-10-10",
+ "window_start": "2026-10-09T21:00:00-04:00",
+ "window_end": "2026-10-10T21:00:00-04:00",
+ "complete": true,
+ "fetched_at": "2026-10-11T14:15:32-04:00",
+ "builds": [
+  {
+   "id": "4278627",
+   "name": "Albany-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release",
+   "type": "Nightly",
+   "stamp": "20261010-0100-Nightly",
+   "site": "blake.sandia.gov",
+   "site_id": "67285",
+   "start": "2026-10-09T21:48:40-04:00",
+   "end": "2026-10-09T21:52:30-04:00",
+   "submitted": "2026-10-09T21:49:26-04:00",
+   "os": "Linux 4.18.0-553.77.1.el8_10.x86_64 x86_64",
+   "compiler": null,
+   "configure_errors": 0,
+   "configure_warnings": 2,
+   "configure_duration_s": 46,
+   "build_errors": 50,
+   "build_warnings": 50,
+   "build_duration_s": 91,
+   "tests_passed": 17,
+   "tests_failed": 217,
+   "tests_not_run": 7,
+   "tests_time_status_failed": 0,
+   "test_duration_s": 93,
+   "configure_command": "\"/projects/x86-64-icelake-rocky8/utilities/cmake/3.31.8/gcc/8.5.0/base/bmmrynz/bin/cmake\" \"-DALBANY_TRILINOS_DIR:FILEPATH=/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc\" \"-DCMAKE_CXX_COMPILER:FILEPATH=mpicxx\" \"-DCMAKE_C_COMPILER:FILEPATH=mpicc\" \"-DCMAKE_CXX_FLAGS:STRING='-std=gnu++11 -fext-numeric-literals -Wno-use-after-free'\" \"-DENABLE_LANDICE:BOOL=ON\" \"-DENABLE_DEMO_PDES:BOOL=ON\" \"-DALBANY_CTEST_TIMEOUT=500\" \"-DENABLE_CHECK_FPE:BOOL=OFF\" \"-DALBANY_MPI_EXEC_TRAILING_OPTIONS='--map-by core'\" \"-DENABLE_OMEGAH:BOOL=ON\" \"-DENABLE_MESHFIELDS:BOOL=ON\" \"-DENABLE_ALBANY_PYTHON:BOOL=ON\" \"-DPYTHON_EXECUTABLE='/home/projects/albany/tpls/python/gcc/12.2.0/openmpi/4.1.5/gcc-env/bin/python'\" \"-DCMAKE_INSTALL_PREFIX:PATH=/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbanyReleaseInstallGcc\" \"-DBUILD_SHARED_LIBS:BOOL=ON\" \"-DENABLE_MPAS_INTERFACE:BOOL=ON\" \"-GUnix Makefiles\" \"-S/home/projects/albany/nightlyCDashAlbanyBlake/repos-gcc/Albany\" \"-B/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildReleaseGcc\"",
+   "configure_return": 0,
+   "url": "https://my.cdash.org/builds/4278627",
+   "versions": {},
+   "notes": [],
+   "build_error_samples": [
+    {
+     "type": "ERROR",
+     "sourceFile": "Albany/src/Albany_KokkosTypes.hpp",
+     "sourceLine": 42,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "[ 24%] Building CXX object tpls/omega_h/omega_h-build/src/CMakeFiles/omega_h.dir/Omega_h_overlay.cpp.o\n[ 24%] Building CXX object tpls/omega_h/omega_h-build/src/CMakeFiles/omega_h.dir/Omega_h_exodus.cpp.o\n[ 24%] Building CXX object tpls/omega_h/omega_h-build/src/CMakeFiles/omega_h.dir/Omega_h_pool_kokkos.cpp.o\nIn file included from /.../repos-gcc/Albany/src/Albany_DualDynRankView.hpp:10,\n                 from /.../repos-gcc/Albany/src/Albany_StateInfoStruct.hpp:16,\n                 from /.../repos-gcc/Albany/src/disc/Albany_AbstractMeshStruct.hpp:13,\n                 from /.../repos-gcc/Albany/src/disc/Albany_AbstractDiscretization.hpp:12,\n                 from /.../repos-gcc/Albany/src/Albany_StateManager.hpp:17,\n                 from /.../repos-gcc/Albany/pyAlbany/src/Albany_PyUtils.hpp:17,\n                 from /.../repos-gcc/Albany/pyAlbany/src/Albany_PyUtils.cpp:7:\n/.../repos-gcc/Albany/src/Albany_KokkosTypes.hpp:42:32: error: 'array_layout' in 'using Device = struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'} does not name a type\n   42 | using DevLayout = PHX::Device::array_layout;\n      |                                ^~~~~~~~~~~~\n",
+     "stdError": "/.../repos-gcc/Albany/src/Albany_KokkosTypes.hpp:42:32: error: 'array_layout' in 'using Device = struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'} does not name a type",
+     "exitCondition": null
+    },
+    {
+     "type": "ERROR",
+     "sourceFile": "Albany/src/Albany_KokkosTypes.hpp",
+     "sourceLine": 46,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos-gcc/Albany/src/Albany_KokkosTypes.hpp:46:44: error: 'DevLayout' was not declared in this scope; did you mean 'PHX::DevLayout'?\n   46 | using DeviceView1d = Kokkos::View<Scalar*, DevLayout, PHX::Device, MemoryTraits>;\n      |                                            ^~~~~~~~~\n      |                                            PHX::DevLayout\nIn file included from /home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/Phalanx_DataLayout.hpp:17,\n                 from /.../repos-gcc/Albany/src/Albany_StateManager.hpp:13:\n",
+     "stdError": "/.../repos-gcc/Albany/src/Albany_KokkosTypes.hpp:46:44: error: 'DevLayout' was not declared in this scope; did you mean 'PHX::DevLayout'?",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/Phalanx_KokkosDeviceTypes.hpp",
+     "sourceLine": 151,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/Phalanx_KokkosDeviceTypes.hpp:151:10: note: 'PHX::DevLayout' declared here\n  151 |   struct DevLayout {\n      |          ^~~~~~~~~\n",
+     "stdError": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/Phalanx_KokkosDeviceTypes.hpp:151:10: note: 'PHX::DevLayout' declared here",
+     "exitCondition": null
+    },
+    {
+     "type": "ERROR",
+     "sourceFile": "Albany/src/Albany_KokkosTypes.hpp",
+     "sourceLine": 46,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos-gcc/Albany/src/Albany_KokkosTypes.hpp:46:80: error: template argument 2 is invalid\n   46 | using DeviceView1d = Kokkos::View<Scalar*, DevLayout, PHX::Device, MemoryTraits>;\n      |                                                                                ^\n",
+     "stdError": "/.../repos-gcc/Albany/src/Albany_KokkosTypes.hpp:46:80: error: template argument 2 is invalid",
+     "exitCondition": null
+    },
+    {
+     "type": "ERROR",
+     "sourceFile": "Albany/src/Albany_KokkosTypes.hpp",
+     "sourceLine": 46,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos-gcc/Albany/src/Albany_KokkosTypes.hpp:46:30: error: '<expression error>' in namespace 'Kokkos' does not name a type\n   46 | using DeviceView1d = Kokkos::View<Scalar*, DevLayout, PHX::Device, MemoryTraits>;\n      |                              ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n",
+     "stdError": "/.../repos-gcc/Albany/src/Albany_KokkosTypes.hpp:46:30: error: '<expression error>' in namespace 'Kokkos' does not name a type",
+     "exitCondition": null
+    },
+    {
+     "type": "ERROR",
+     "sourceFile": "Albany/src/Albany_KokkosTypes.hpp",
+     "sourceLine": 48,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos-gcc/Albany/src/Albany_KokkosTypes.hpp:48:45: error: 'DevLayout' was not declared in this scope; did you mean 'PHX::DevLayout'?\n   48 | using DeviceView2d = Kokkos::View<Scalar**, DevLayout, PHX::Device, MemoryTraits>;\n      |                                             ^~~~~~~~~\n      |                                             PHX::DevLayout\n",
+     "stdError": "/.../repos-gcc/Albany/src/Albany_KokkosTypes.hpp:48:45: error: 'DevLayout' was not declared in this scope; did you mean 'PHX::DevLayout'?",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/Phalanx_KokkosDeviceTypes.hpp",
+     "sourceLine": 151,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/Phalanx_KokkosDeviceTypes.hpp:151:10: note: 'PHX::DevLayout' declared here\n  151 |   struct DevLayout {\n      |          ^~~~~~~~~\n",
+     "stdError": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/Phalanx_KokkosDeviceTypes.hpp:151:10: note: 'PHX::DevLayout' declared here",
+     "exitCondition": null
+    },
+    {
+     "type": "ERROR",
+     "sourceFile": "Albany/src/Albany_KokkosTypes.hpp",
+     "sourceLine": 48,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos-gcc/Albany/src/Albany_KokkosTypes.hpp:48:81: error: template argument 2 is invalid\n   48 | using DeviceView2d = Kokkos::View<Scalar**, DevLayout, PHX::Device, MemoryTraits>;\n      |                                                                                 ^\n",
+     "stdError": "/.../repos-gcc/Albany/src/Albany_KokkosTypes.hpp:48:81: error: template argument 2 is invalid",
+     "exitCondition": null
+    },
+    {
+     "type": "ERROR",
+     "sourceFile": "Albany/src/Albany_KokkosTypes.hpp",
+     "sourceLine": 48,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos-gcc/Albany/src/Albany_KokkosTypes.hpp:48:30: error: '<expression error>' in namespace 'Kokkos' does not name a type\n   48 | using DeviceView2d = Kokkos::View<Scalar**, DevLayout, PHX::Device, MemoryTraits>;\n      |                              ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\nIn file included from /home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/impl/Kokkos_AnalyzePolicy.hpp:8,\n                 from /home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/Kokkos_ExecPolicy.hpp:15,\n                 from /home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/impl/Kokkos_Profiling.hpp:13,\n                 from /home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/Kokkos_Profiling_ScopedRegion.hpp:12,\n                 from /home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/Teuchos_CommUtilities.hpp:15,\n                 from /home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/Teuchos_DefaultMpiComm.hpp:24,\n                 from /home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/Teuchos_DefaultComm.hpp:16,\n                 from /.../repos-gcc/Albany/src/Albany_CommTypes.hpp:14,",
+     "stdError": "/.../repos-gcc/Albany/src/Albany_KokkosTypes.hpp:48:30: error: '<expression error>' in namespace 'Kokkos' does not name a type",
+     "exitCondition": null
+    },
+    {
+     "type": "ERROR",
+     "sourceFile": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/Kokkos_Concepts.hpp",
+     "sourceLine": 215,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "                 from /.../repos-gcc/Albany/src/utility/Albany_CommUtils.hpp:13,\n                 from /.../repos-gcc/Albany/pyAlbany/src/Albany_PyUtils.hpp:15:\n/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/Kokkos_Concepts.hpp: In instantiation of 'struct Kokkos::Device<Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::HostSpace>':\n/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/Kokkos_DetectionIdiom.hpp:54:7:   recursively required by substitution of 'template<class Default, template<class ...> class Op, class ... Args> struct Kokkos::Impl::detector<Default, std::void_t<Op<Args ...> >, Op, Args ...> [with Default = Kokkos::nonesuch; Op = Kokkos::is_memory_traits<Kokkos::Device<Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::HostSpace> >::have_t; Args = {Kokkos::Device<Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::HostSpace>}]'\n/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/Kokkos_DetectionIdiom.hpp:54:7:   required by substitution of 'template<template<class ...> class Op, class ... Args> using detected_t = typename Kokkos::Impl::detector<Kokkos::nonesuch, void, Op, Args ...>::type [with Op = Kokkos::is_memory_traits<Kokkos::Device<Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::HostSpace> >::have_t; Args = {Kokkos::Device<Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokko",
+     "stdError": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/Kokkos_Concepts.hpp:215:61: error: static assertion failed: Execution space is not valid",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/Kokkos_Concepts.hpp",
+     "sourceLine": 215,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/Kokkos_Concepts.hpp:215:61: note: 'Kokkos::is_execution_space<Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace> >::value' evaluates to false\nIn file included from /home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_BasicView.hpp:18,\n                 from /home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/Kokkos_View.hpp:15,\n                 from /home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/Sacado_Fad_Kokkos_Fwd.hpp:25,\n                 from /home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/Sacado_Fad_Kokkos_View_Support.hpp:18,\n                 from /home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/Sacado_Fad_Kokkos.hpp:20,\n                 from /home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/Sacado_Fad_GeneralFadTraits.hpp:195,\n                 from /home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/Sacado.hpp:31,\n                 from /home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/Phalanx_KokkosDeviceTypes.hpp:17:\n/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View",
+     "stdError": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/Kokkos_Concepts.hpp:215:61: note: 'Kokkos::is_execution_space<Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace> >::value' evaluates to false",
+     "exitCondition": null
+    },
+    {
+     "type": "ERROR",
+     "sourceFile": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp",
+     "sourceLine": 403,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:448:32:   required from 'struct Kokkos::ViewTraits<int*, Kokkos::LayoutLeft, Kokkos::Device<Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::HostSpace>, void>'\n/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/KokkosSparse_StaticCrsGraph.hpp:230:9:   required from 'class KokkosSparse::StaticCrsGraph<int, Kokkos::LayoutLeft, Kokkos::Device<Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::HostSpace>, void, long unsigned int>'\n/.../repos-gcc/Albany/src/Albany_KokkosTypes.hpp:60:110:   required from here\n/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:403:9: error: no type named 'array_layout' in 'using execution_space = using execution_space = struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}\n  403 |   using array_layout  = typename execution_space::array_layout;\n      |         ^~~~~~~~~~~~\n/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp: In instantiation of 'struct Kokkos::ViewTraits<int*, Kokkos::LayoutLeft, Kokkos::Device<Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::HostSpace>, void>':\n/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosR",
+     "stdError": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:403:9: error: no type named 'array_layout' in 'using execution_space = using execution_space = struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}",
+     "exitCondition": null
+    },
+    {
+     "type": "ERROR",
+     "sourceFile": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp",
+     "sourceLine": 457,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:457:9: error: no type named 'array_layout' in 'std::conditional<true, Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::Serial>::type' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}\n  457 |   using ArrayLayout =\n      |         ^~~~~~~~~~~\n",
+     "stdError": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:457:9: error: no type named 'array_layout' in 'std::conditional<true, Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::Serial>::type' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}",
+     "exitCondition": null
+    },
+    {
+     "type": "ERROR",
+     "sourceFile": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp",
+     "sourceLine": 476,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:476:9: error: no type named 'array_layout' in 'std::conditional<true, Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::Serial>::type' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}\n  476 |   using data_analysis = Kokkos::Impl::ViewDataAnalysis<DataType, ArrayLayout>;\n      |         ^~~~~~~~~~~~~\n",
+     "stdError": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:476:9: error: no type named 'array_layout' in 'std::conditional<true, Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::Serial>::type' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}",
+     "exitCondition": null
+    },
+    {
+     "type": "ERROR",
+     "sourceFile": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp",
+     "sourceLine": 487,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:487:9: error: no type named 'array_layout' in 'std::conditional<true, Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::Serial>::type' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}\n  487 |   using data_type           = typename data_analysis::data_type;\n      |         ^~~~~~~~~\n",
+     "stdError": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:487:9: error: no type named 'array_layout' in 'std::conditional<true, Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::Serial>::type' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}",
+     "exitCondition": null
+    },
+    {
+     "type": "ERROR",
+     "sourceFile": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp",
+     "sourceLine": 488,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:488:9: error: no type named 'array_layout' in 'std::conditional<true, Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::Serial>::type' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}\n  488 |   using const_data_type     = typename data_analysis::const_data_type;\n      |         ^~~~~~~~~~~~~~~\n",
+     "stdError": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:488:9: error: no type named 'array_layout' in 'std::conditional<true, Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::Serial>::type' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}",
+     "exitCondition": null
+    },
+    {
+     "type": "ERROR",
+     "sourceFile": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp",
+     "sourceLine": 489,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:489:9: error: no type named 'array_layout' in 'std::conditional<true, Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::Serial>::type' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}\n  489 |   using non_const_data_type = typename data_analysis::non_const_data_type;\n      |         ^~~~~~~~~~~~~~~~~~~\n",
+     "stdError": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:489:9: error: no type named 'array_layout' in 'std::conditional<true, Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::Serial>::type' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}",
+     "exitCondition": null
+    },
+    {
+     "type": "ERROR",
+     "sourceFile": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp",
+     "sourceLine": 517,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:517:9: error: no type named 'array_layout' in 'std::conditional<true, Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::Serial>::type' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}\n  517 |   using value_type           = typename data_analysis::value_type;\n      |         ^~~~~~~~~~\n",
+     "stdError": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:517:9: error: no type named 'array_layout' in 'std::conditional<true, Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::Serial>::type' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}",
+     "exitCondition": null
+    },
+    {
+     "type": "ERROR",
+     "sourceFile": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp",
+     "sourceLine": 518,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:518:9: error: no type named 'array_layout' in 'std::conditional<true, Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::Serial>::type' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}\n  518 |   using const_value_type     = typename data_analysis::const_value_type;\n      |         ^~~~~~~~~~~~~~~~\n",
+     "stdError": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:518:9: error: no type named 'array_layout' in 'std::conditional<true, Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::Serial>::type' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}",
+     "exitCondition": null
+    },
+    {
+     "type": "ERROR",
+     "sourceFile": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp",
+     "sourceLine": 519,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:519:9: error: no type named 'array_layout' in 'std::conditional<true, Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::Serial>::type' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}\n  519 |   using non_const_value_type = typename data_analysis::non_const_value_type;\n      |         ^~~~~~~~~~~~~~~~~~~~\n",
+     "stdError": "/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc/include/kokkos/View/Kokkos_ViewTraits.hpp:519:9: error: no type named 'array_layout' in 'std::conditional<true, Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>, Kokkos::Serial>::type' {aka 'struct Kokkos::Device<Kokkos::Serial, Kokkos::HostSpace>'}",
+     "exitCondition": null
+    }
+   ]
+  },
+  {
+   "id": "4278707",
+   "name": "Albany-gcc-cuda",
+   "type": "Nightly",
+   "stamp": "20261010-0100-Nightly",
+   "site": "pm-gpu",
+   "site_id": "84028",
+   "start": "2026-10-09T22:30:50-04:00",
+   "end": "2026-10-10T00:25:04-04:00",
+   "submitted": "2026-10-09T22:31:43-04:00",
+   "os": "Linux 6.4.0-150600.23.125_15.0.29-cray_shasta_c x86_64",
+   "compiler": null,
+   "configure_errors": 0,
+   "configure_warnings": 3,
+   "configure_duration_s": 52,
+   "build_errors": 0,
+   "build_warnings": 50,
+   "build_duration_s": 1329,
+   "tests_passed": 72,
+   "tests_failed": 77,
+   "tests_not_run": 1,
+   "tests_time_status_failed": 0,
+   "test_duration_s": 5471,
+   "configure_command": "\"/global/common/software/nersc9/cmake/3.30.2-013e22751e86e490ff355f301911830bb34fc1e5/bin/cmake\" \"-DALBANY_TRILINOS_DIR:FILEPATH=/global/cfs/cdirs/fanssie/automated_testing/weeklyCDashPerlmutter/cuda/builds/TrilinosInstall\" \"-DCMAKE_INSTALL_PREFIX:PATH=/global/cfs/cdirs/fanssie/automated_testing/weeklyCDashPerlmutter/cuda/builds/AlbanyInstall\" \"-DCMAKE_CXX_COMPILER=/pscratch/sd/j/jwatkins/nightlyCDashPerlmutterCuda/nvcc_wrapper_a100\" \"-DCMAKE_C_COMPILER=/opt/cray/pe/mpich/9.0.1/ofi/gnu/12.3/bin/mpicc\" \"-DCMAKE_CXX_FLAGS:STRING=''\" \"-DCMAKE_VERBOSE_MAKEFILE:BOOL=OFF\" \"-DENABLE_DEMO_PDES:BOOL=OFF\" \"-DENABLE_LANDICE:BOOL=ON\" \"-DENABLE_MESH_DEPENDS_ON_PARAMETERS:BOOL=OFF\" \"-DBUILD_SHARED_LIBS:BOOL=ON\" \"-DAlbany_BUILD_STATIC_EXE:BOOL=OFF\" \"-DCMAKE_INSTALL_RPATH:PATH=/global/cfs/cdirs/fanssie/automated_testing/weeklyCDashPerlmutter/cuda/builds/AlbanyInstall/lib64\" \"-DCMAKE_INSTALL_RPATH_USE_LINK_PATH:BOOL=ON\" \"-DALBANY_HES_VEC_SLFAD_SIZE=100\" \"-DALBANY_TAN_SLFAD_SIZE=100\" \"-DALBANY_SLFAD_SIZE=90\" \"-DENABLE_FAD_TYPE:STRING='SLFad'\" \"-DENABLE_TAN_FAD_TYPE:STRING='SLFad'\" \"-DENABLE_HES_VEC_FAD_TYPE:STRING='SLFad'\" \"-DENABLE_MPAS_INTERFACE:BOOL=ON\" \"-DENABLE_OMEGAH:BOOL=OFF\" \"-GUnix Makefiles\" \"-S/pscratch/sd/j/jwatkins/nightlyCDashPerlmutterCuda/repos/Albany\" \"-B/pscratch/sd/j/jwatkins/nightlyCDashPerlmutterCuda/build/AlbBuildCudaGcc\"",
+   "configure_return": 0,
+   "url": "https://my.cdash.org/builds/4278707",
+   "versions": {
+    "trilinos_commit": "dc7083c3709",
+    "albany_commit": "b4846c149",
+    "albany_branch": "master",
+    "compiler": "GNU 14.3.0",
+    "fad_type": "SLFad90"
+   },
+   "notes": [],
+   "build_error_samples": [
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/disc/stk/STKConnManager.cpp",
+     "sourceLine": 40,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "[ 49%] Building CXX object src/CMakeFiles/albanyLib.dir/evaluators/utility/PHAL_Absorption.cpp.o\n[ 50%] Building CXX object src/CMakeFiles/albanyLib.dir/evaluators/utility/PHAL_AddNoise.cpp.o\n[ 51%] Building CXX object src/CMakeFiles/albanyLib.dir/evaluators/utility/PHAL_ComputeBasisFunctions.cpp.o\n[ 51%] Building CXX object src/CMakeFiles/albanyLib.dir/evaluators/utility/PHAL_ComputeBasisFunctionsSide.cpp.o\n[ 51%] Building CXX object src/CMakeFiles/albanyLib.dir/evaluators/utility/PHAL_ConvertFieldType.cpp.o\n[ 51%] Building CXX object src/CMakeFiles/albanyLib.dir/evaluators/utility/PHAL_DummyResidual.cpp.o\n[ 52%] Building CXX object src/CMakeFiles/albanyLib.dir/evaluators/utility/PHAL_FieldFrobeniusNorm.cpp.o\n[ 52%] Building CXX object src/CMakeFiles/albanyLib.dir/evaluators/utility/PHAL_LinearCombinationParameter.cpp.o\n[ 53%] Building CXX object src/CMakeFiles/albanyLib.dir/evaluators/utility/PHAL_LogGaussianDistributedParameter.cpp.o\n[ 53%] Building CXX object src/CMakeFiles/albanyLib.dir/evaluators/utility/PHAL_MapToPhysicalFrame.cpp.o\n/.../repos/Albany/src/disc/stk/STKConnManager.cpp(40): warning #2809-D: ignoring return value from routine declared with \"nodiscard\" attribute\n     \"[STKConnManager] Error! Input elem_blocks do not have the same topology.\\n\" \"  - current topo  : \" + m_elem_blocks_topo.name() + \"\\n\"; \"  - new elem_block name : \" + ebn + \"\\n\" \"  - new elem_block topo : \" + elem_block->topology().name() + \"\\n\"\n                                                  ",
+     "stdError": "/.../repos/Albany/src/disc/stk/STKConnManager.cpp(40): warning #2809-D: ignoring return value from routine declared with \"nodiscard\" attribute",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/disc/stk/STKConnManager.cpp",
+     "sourceLine": 40,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/disc/stk/STKConnManager.cpp(40): warning #2809-D: ignoring return value from routine declared with \"nodiscard\" attribute\n     \"[STKConnManager] Error! Input elem_blocks do not have the same topology.\\n\" \"  - current topo  : \" + m_elem_blocks_topo.name() + \"\\n\"; \"  - new elem_block name : \" + ebn + \"\\n\" \"  - new elem_block topo : \" + elem_block->topology().name() + \"\\n\"\n                                                                                                                                                                                                                                                    ^\n\nRemark: The warnings can be suppressed with \"-diag-suppress <warning-number>\"\n\n",
+     "stdError": "/.../repos/Albany/src/disc/stk/STKConnManager.cpp(40): warning #2809-D: ignoring return value from routine declared with \"nodiscard\" attribute",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/disc/stk/percept/stk_rebalance/ZoltanPartition.cpp",
+     "sourceLine": 36,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/disc/stk/percept/stk_rebalance/ZoltanPartition.cpp(36): warning #177-D: function \"<unnamed>::num_gid_entries\" was declared but never referenced\n  inline unsigned num_gid_entries() {\n                  ^\n\nRemark: The warnings can be suppressed with \"-diag-suppress <warning-number>\"\n\n",
+     "stdError": "/.../repos/Albany/src/disc/stk/percept/stk_rebalance/ZoltanPartition.cpp(36): warning #177-D: function \"<unnamed>::num_gid_entries\" was declared but never referenced",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/disc/stk/percept/stk_rebalance/ZoltanPartition.cpp",
+     "sourceLine": 45,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/disc/stk/percept/stk_rebalance/ZoltanPartition.cpp(45): warning #177-D: function \"<unnamed>::wdim\" was declared but never referenced\n  inline unsigned wdim() {\n                  ^\n\n",
+     "stdError": "/.../repos/Albany/src/disc/stk/percept/stk_rebalance/ZoltanPartition.cpp(45): warning #177-D: function \"<unnamed>::wdim\" was declared but never referenced",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/disc/stk/percept/stk_rebalance/ZoltanPartition.cpp",
+     "sourceLine": 67,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/disc/stk/percept/stk_rebalance/ZoltanPartition.cpp(67): warning #177-D: function \"<unnamed>::fill_parameters\" was declared but never referenced\n  inline void fill_parameters (const char *T[][2],\n              ^\n\n",
+     "stdError": "/.../repos/Albany/src/disc/stk/percept/stk_rebalance/ZoltanPartition.cpp(67): warning #177-D: function \"<unnamed>::fill_parameters\" was declared but never referenced",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/disc/stk/Albany_SideSetSTKMeshStruct.hpp",
+     "sourceLine": 26,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/disc/stk/Albany_SideSetSTKMeshStruct.hpp(26): warning #997-D: function \"Albany::AbstractMeshStruct::setFieldData(const Teuchos::RCP<const Teuchos_Comm> &, const Teuchos::RCP<Albany::StateInfoStruct> &, std::map<std::string, Teuchos::RCP<Albany::StateInfoStruct>, std::less<std::string>, std::allocator<std::pair<const std::string, Teuchos::RCP<Albany::StateInfoStruct>>>>)\" is hidden by \"Albany::SideSetSTKMeshStruct::setFieldData\" -- virtual function override intended?\n    void setFieldData (const Teuchos::RCP<const Teuchos_Comm>& comm,\n         ^\n\nRemark: The warnings can be suppressed with \"-diag-suppress <warning-number>\"\n\n",
+     "stdError": "/.../repos/Albany/src/disc/stk/Albany_SideSetSTKMeshStruct.hpp(26): warning #997-D: function \"Albany::AbstractMeshStruct::setFieldData(const Teuchos::RCP<const Teuchos_Comm> &, const Teuchos::RCP<Albany::StateInfoStruct> &, std::map<std::string, Teuchos::RCP<Albany::StateInfoStruct>, std::less<std::string>, std::allocator<std::pair<const std::string, Teuchos::RCP<Albany::StateInfoStruct>>>>)\" is hidden by \"Albany::SideSetSTKMeshStruct::setFieldData\" -- virtual function override intended?",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/disc/stk/Albany_TmplSTKMeshStruct_Def.hpp",
+     "sourceLine": 291,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/disc/stk/Albany_TmplSTKMeshStruct_Def.hpp(291): warning #186-D: pointless comparison of unsigned integer with zero\n    for(unsigned idx=0; idx < Dim; idx++) {\n                            ^\n          detected during instantiation of \"void Albany::TmplSTKMeshStruct<Dim, traits>::setFieldData(const Teuchos::RCP<const Teuchos_Comm> &, const Teuchos::RCP<Albany::StateInfoStruct> &, std::map<std::string, Teuchos::RCP<Albany::StateInfoStruct>, std::less<std::string>, std::allocator<std::pair<const std::string, Teuchos::RCP<Albany::StateInfoStruct>>>>) [with Dim=0U, traits=Albany::albany_stk_mesh_traits<0U>]\" at line 9 of /.../repos/Albany/src/disc/stk/Albany_TmplSTKMeshStruct.cpp\n\nRemark: The warnings can be suppressed with \"-diag-suppress <warning-number>\"\n\n",
+     "stdError": "/.../repos/Albany/src/disc/stk/Albany_TmplSTKMeshStruct_Def.hpp(291): warning #186-D: pointless comparison of unsigned integer with zero",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/disc/stk/Albany_TmplSTKMeshStruct_Def.hpp",
+     "sourceLine": 299,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/disc/stk/Albany_TmplSTKMeshStruct_Def.hpp(299): warning #186-D: pointless comparison of unsigned integer with zero\n    for(unsigned idx=0; idx < Dim; idx++){\n                            ^\n          detected during instantiation of \"void Albany::TmplSTKMeshStruct<Dim, traits>::setFieldData(const Teuchos::RCP<const Teuchos_Comm> &, const Teuchos::RCP<Albany::StateInfoStruct> &, std::map<std::string, Teuchos::RCP<Albany::StateInfoStruct>, std::less<std::string>, std::allocator<std::pair<const std::string, Teuchos::RCP<Albany::StateInfoStruct>>>>) [with Dim=0U, traits=Albany::albany_stk_mesh_traits<0U>]\" at line 9 of /.../repos/Albany/src/disc/stk/Albany_TmplSTKMeshStruct.cpp\n\n",
+     "stdError": "/.../repos/Albany/src/disc/stk/Albany_TmplSTKMeshStruct_Def.hpp(299): warning #186-D: pointless comparison of unsigned integer with zero",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/disc/stk/Albany_SideSetSTKMeshStruct.hpp",
+     "sourceLine": 26,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/disc/stk/Albany_SideSetSTKMeshStruct.hpp(26): warning #997-D: function \"Albany::AbstractMeshStruct::setFieldData(const Teuchos::RCP<const Teuchos_Comm> &, const Teuchos::RCP<Albany::StateInfoStruct> &, std::map<std::string, Teuchos::RCP<Albany::StateInfoStruct>, std::less<std::string>, std::allocator<std::pair<const std::string, Teuchos::RCP<Albany::StateInfoStruct>>>>)\" is hidden by \"Albany::SideSetSTKMeshStruct::setFieldData\" -- virtual function override intended?\n    void setFieldData (const Teuchos::RCP<const Teuchos_Comm>& comm,\n         ^\n\nRemark: The warnings can be suppressed with \"-diag-suppress <warning-number>\"\n\n/.../repos/Albany/src/disc/stk/STKConnManager.cpp: In constructor \u2018Albany::STKConnManager::STKConnManager(const Teuchos::RCP<const stk::mesh::MetaData>&, const Teuchos::RCP<const stk::mesh::BulkData>&, const std::vector<std::__cxx11::basic_string<char> >&)\u2019:\n",
+     "stdError": "/.../repos/Albany/src/disc/stk/Albany_SideSetSTKMeshStruct.hpp(26): warning #997-D: function \"Albany::AbstractMeshStruct::setFieldData(const Teuchos::RCP<const Teuchos_Comm> &, const Teuchos::RCP<Albany::StateInfoStruct> &, std::map<std::string, Teuchos::RCP<Albany::StateInfoStruct>, std::less<std::string>, std::allocator<std::pair<const std::string, Teuchos::RCP<Albany::StateInfoStruct>>>>)\" is hidden by \"Albany::SideSetSTKMeshStruct::setFieldData\" -- virtual function override intended?",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/disc/stk/STKConnManager.cpp",
+     "sourceLine": 40,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/disc/stk/STKConnManager.cpp:40:129: warning: ignoring return value of \u2018constexpr std::__cxx11::basic_string<_CharT, _Traits, _Allocator> std::operator+(__cxx11::basic_string<_CharT, _Traits, _Allocator>&&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>]\u2019, declared with attribute \u2018nodiscard\u2019 [-Wunused-result]\n   40 |     TEUCHOS_TEST_FOR_EXCEPTION (m_elem_blocks_topo.rank()!=INVALID &&\n      |                                                                                                                                 ^\n",
+     "stdError": "/.../repos/Albany/src/disc/stk/STKConnManager.cpp:40:129: warning: ignoring return value of \u2018constexpr std::__cxx11::basic_string<_CharT, _Traits, _Allocator> std::operator+(__cxx11::basic_string<_CharT, _Traits, _Allocator>&&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>]\u2019, declared with attribute \u2018nodiscard\u2019 [-Wunused-result]",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "/usr/include/c++/14/bits/basic_string.h",
+     "sourceLine": 3733,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/usr/include/c++/14/bits/basic_string.h:3733:1: note: declared here\n 3733 |     operator+(basic_string<_CharT, _Traits, _Alloc>&& __lhs,\n      | ^   ~~~~\n[ 54%] Building CXX object src/CMakeFiles/albanyLib.dir/evaluators/utility/PHAL_Field_Source.cpp.o\n",
+     "stdError": "/usr/include/c++/14/bits/basic_string.h:3733:1: note: declared here",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/Albany_DualDynRankView.hpp",
+     "sourceLine": 107,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::basic_string(const ::std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > &)\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Residual, PHAL::AlbanyTraits, double> ::LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.\n\nRemark: The warnings can be suppressed with \"-diag-suppress <warning-number>\"\n\n",
+     "stdError": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::basic_string(const ::std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > &)\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Residual, PHAL::AlbanyTraits, double> ::LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/Albany_DualDynRankView.hpp",
+     "sourceLine": 107,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::basic_string(const ::std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > &)\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Residual, PHAL::AlbanyTraits, double> ::LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.\n\n",
+     "stdError": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::basic_string(const ::std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > &)\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Residual, PHAL::AlbanyTraits, double> ::LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/Albany_DualDynRankView.hpp",
+     "sourceLine": 107,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::~basic_string()\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Residual, PHAL::AlbanyTraits, double> ::~LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.\n\n",
+     "stdError": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::~basic_string()\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Residual, PHAL::AlbanyTraits, double> ::~LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/Albany_DualDynRankView.hpp",
+     "sourceLine": 107,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::~basic_string()\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Residual, PHAL::AlbanyTraits, double> ::~LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.\n\n",
+     "stdError": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::~basic_string()\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Residual, PHAL::AlbanyTraits, double> ::~LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/Albany_DualDynRankView.hpp",
+     "sourceLine": 107,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::basic_string(const ::std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > &)\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Jacobian, PHAL::AlbanyTraits,  ::Sacado::Fad::GeneralFad< ::Sacado::Fad::StaticStorage<double, (int)90> > > ::LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.\n\n",
+     "stdError": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::basic_string(const ::std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > &)\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Jacobian, PHAL::AlbanyTraits,  ::Sacado::Fad::GeneralFad< ::Sacado::Fad::StaticStorage<double, (int)90> > > ::LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/Albany_DualDynRankView.hpp",
+     "sourceLine": 107,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::basic_string(const ::std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > &)\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Jacobian, PHAL::AlbanyTraits,  ::Sacado::Fad::GeneralFad< ::Sacado::Fad::StaticStorage<double, (int)90> > > ::LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.\n\n",
+     "stdError": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::basic_string(const ::std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > &)\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Jacobian, PHAL::AlbanyTraits,  ::Sacado::Fad::GeneralFad< ::Sacado::Fad::StaticStorage<double, (int)90> > > ::LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/Albany_DualDynRankView.hpp",
+     "sourceLine": 107,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::~basic_string()\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Jacobian, PHAL::AlbanyTraits,  ::Sacado::Fad::GeneralFad< ::Sacado::Fad::StaticStorage<double, (int)90> > > ::~LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.\n\n",
+     "stdError": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::~basic_string()\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Jacobian, PHAL::AlbanyTraits,  ::Sacado::Fad::GeneralFad< ::Sacado::Fad::StaticStorage<double, (int)90> > > ::~LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/Albany_DualDynRankView.hpp",
+     "sourceLine": 107,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::~basic_string()\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Jacobian, PHAL::AlbanyTraits,  ::Sacado::Fad::GeneralFad< ::Sacado::Fad::StaticStorage<double, (int)90> > > ::~LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.\n\n",
+     "stdError": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::~basic_string()\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Jacobian, PHAL::AlbanyTraits,  ::Sacado::Fad::GeneralFad< ::Sacado::Fad::StaticStorage<double, (int)90> > > ::~LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.",
+     "exitCondition": null
+    },
+    {
+     "type": "WARNING",
+     "sourceFile": "Albany/src/Albany_DualDynRankView.hpp",
+     "sourceLine": 107,
+     "targetName": null,
+     "command": null,
+     "stdOutput": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::basic_string(const ::std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > &)\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Jacobian, PHAL::AlbanyTraits, double> ::LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.\n\n",
+     "stdError": "/.../repos/Albany/src/Albany_DualDynRankView.hpp(107): warning #20013-D: calling a constexpr __host__ function(\"std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > ::basic_string(const ::std::__cxx11::basic_string<char,     ::std::char_traits<char> , ::std::allocator<char> > &)\") from a __host__ __device__ function(\"PHAL::LoadStateFieldBase< ::PHAL::AlbanyTraits::Jacobian, PHAL::AlbanyTraits, double> ::LoadStateFieldBase\") is not allowed. The experimental flag '--expt-relaxed-constexpr' can be used to allow this.",
+     "exitCondition": null
+    }
+   ]
+  },
+  {
+   "id": "4279671",
+   "name": "AlbanyPerfTests-frontier-sfad",
+   "type": "Nightly",
+   "stamp": "20261010-0100-Nightly",
+   "site": "frontier",
+   "site_id": "88290",
+   "start": "2026-10-10T03:09:38-04:00",
+   "end": "2026-10-10T03:19:40-04:00",
+   "submitted": "2026-10-10T03:09:56-04:00",
+   "os": "Linux 6.4.0-150700.53.78-default x86_64",
+   "compiler": null,
+   "configure_errors": 0,
+   "configure_warnings": 7,
+   "configure_duration_s": 18,
+   "build_errors": 0,
+   "build_warnings": 0,
+   "build_duration_s": 0,
+   "tests_passed": 20,
+   "tests_failed": 5,
+   "tests_not_run": 0,
+   "tests_time_status_failed": 0,
+   "test_duration_s": 583,
+   "configure_command": "\"/sw/frontier/spack-envs/core-25.03/opt/gcc-13.2/cmake-4.1.0-7wlh5k2uuohbqd45l7elkdxdyw7h3tu5/bin/cmake\" \"-Wno-dev\" \"-DALIPT_BUILD_FRONTIER:BOOL=ON\" \"-DTRILINOS_DIR:FILEPATH=/lustre/orion/cli193/proj-shared/automated_testing/rocm/builds/TrilinosInstall\" \"-DSFAD12_EXE_DIR:FILEPATH=/lustre/orion/cli193/proj-shared/automated_testing/rocm/builds/AlbanyInstallSfad12/bin\" \"-DSFAD24_EXE_DIR:FILEPATH=/lustre/orion/cli193/proj-shared/automated_testing/rocm/builds/AlbanyInstallSfad24/bin\" \"-DMALI_EXE_DIR:FILEPATH=/lustre/orion/cli193/proj-shared/automated_testing/rocm/builds/mali\" \"-DMESH_FILE_DIR:FILEPATH=/ccs/proj/cli193/automated_testing/ali-perf-tests-meshes\" \"-DCMAKE_BUILD_TYPE:STRING=RELEASE\" \"-DCMAKE_VERBOSE_MAKEFILE:BOOL=OFF\" \"-GUnix Makefiles\" \"-S/lustre/orion/cli193/scratch/jwatkins/nightlyCDashFrontier/repos/ali-perf-tests\" \"-B/lustre/orion/cli193/scratch/jwatkins/nightlyCDashFrontier/build/ALIPerfTestsBuild\"",
+   "configure_return": 0,
+   "url": "https://my.cdash.org/builds/4279671",
+   "versions": {
+    "trilinos_commit": "b3fa71fbda4",
+    "albany_commit": "94618f897",
+    "albany_branch": "master",
+    "compiler": "Clang 18.0.0",
+    "fad_type": "SFad12"
+   },
+   "notes": [],
+   "build_error_samples": []
+  },
+  {
+   "id": "4279870",
+   "name": "AlbanyPerfTests-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release-sfad",
+   "type": "Nightly",
+   "stamp": "20261010-0100-Nightly",
+   "site": "blake.sandia.gov",
+   "site_id": "67285",
+   "start": "2026-10-10T05:01:17-04:00",
+   "end": "2026-10-10T05:01:38-04:00",
+   "submitted": "2026-10-10T05:01:35-04:00",
+   "os": "Linux 4.18.0-553.77.1.el8_10.x86_64 x86_64",
+   "compiler": null,
+   "configure_errors": 0,
+   "configure_warnings": 7,
+   "configure_duration_s": 18,
+   "build_errors": 0,
+   "build_warnings": 0,
+   "build_duration_s": 0,
+   "tests_passed": 0,
+   "tests_failed": 12,
+   "tests_not_run": 28,
+   "tests_time_status_failed": 0,
+   "test_duration_s": 2,
+   "configure_command": "\"/projects/x86-64-icelake-rocky8/utilities/cmake/3.31.8/gcc/8.5.0/base/bmmrynz/bin/cmake\" \"-Wno-dev\" \"-DALIPT_BUILD_BLAKE:BOOL=ON\" \"-DTRILINOS_DIR:FILEPATH=/home/projects/albany/nightlyCDashTrilinosBlake/build-gcc/TrilinosReleaseInstallGcc\" \"-DSFAD6_EXE_DIR:FILEPATH=/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildGccSFad6/src\" \"-DSFAD12_EXE_DIR:FILEPATH=/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildGccSFad12/src\" \"-DSFAD16_EXE_DIR:FILEPATH=/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildGccSFad16/src\" \"-DSFAD24_EXE_DIR:FILEPATH=/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildGccSFad24/src\" \"-DMALI_EXE_DIR:FILEPATH=/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/MALIReleaseInstallGcc\" \"-DMESH_FILE_DIR:FILEPATH=/home/projects/albany/ali-perf-tests-meshes\" \"-DCMAKE_BUILD_TYPE:STRING=RELEASE\" \"-DBUILD_SHARED_LIBS:BOOL=ON\" \"-DCMAKE_VERBOSE_MAKEFILE:BOOL=OFF\" \"-GUnix Makefiles\" \"-S/home/projects/albany/nightlyCDashAlbanyBlake/aliPerfTests/nightlyCDash/repos/ali-perf-tests\" \"-B/home/projects/albany/nightlyCDashAlbanyBlake/aliPerfTests/nightlyCDash/build/ALIPerfTestsBuild\"",
+   "configure_return": 0,
+   "url": "https://my.cdash.org/builds/4279870",
+   "versions": {},
+   "notes": [],
+   "build_error_samples": []
+  }
+ ],
+ "tests": [
+  {
+   "id": "525856049",
+   "name": "LandIce_FO_Dome_Ascii",
+   "build_id": "4278627",
+   "build_name": "Albany-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release",
+   "site": "blake.sandia.gov",
+   "status": "FAILED",
+   "details": "Completed (Failed)",
+   "time_s": 0.1,
+   "cdash_mean_s": 4.17,
+   "cdash_std_s": 0.84,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.024,
+   "labels": [
+    "Forward",
+    "Serial",
+    "LandIce"
+   ],
+   "measurements": {
+    "Exit Value": "132",
+    "Processors": "1"
+   },
+   "command": "/home/projects/x86-64-icelake-rocky8/external-packages/openmpi/4.1.5/gcc/12.2.0/bin/mpiexec \"-np\" \"1\" \"--map-by\" \"core\" \"/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildReleaseGcc/src/Albany\" \"input_fo_dome_ascii.yaml\"",
+   "path": "./tests/landIce/AsciiMeshes/Dome",
+   "output_chars": 410,
+   "output_truncated": false
+  },
+  {
+   "id": "525856051",
+   "name": "landIce_EllipticMockModel_fwd",
+   "build_id": "4278627",
+   "build_name": "Albany-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release",
+   "site": "blake.sandia.gov",
+   "status": "FAILED",
+   "details": "Completed (Failed)",
+   "time_s": 0.1,
+   "cdash_mean_s": 0.59,
+   "cdash_std_s": 0.84,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.169,
+   "labels": [
+    "LandIce",
+    " Forward"
+   ],
+   "measurements": {
+    "Exit Value": "132",
+    "Processors": "1"
+   },
+   "command": "/home/projects/x86-64-icelake-rocky8/external-packages/openmpi/4.1.5/gcc/12.2.0/bin/mpiexec \"-np\" \"4\" \"--map-by\" \"core\" \"/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildReleaseGcc/src/Albany\" \"input_slab_mockmodel_fwd.yaml\"",
+   "path": "./tests/landIce/EllipticMockModel",
+   "output_chars": 444,
+   "output_truncated": false
+  },
+  {
+   "id": "525856172",
+   "name": "corePDEs_SteadyHeat2D_RegressFail",
+   "build_id": "4278627",
+   "build_name": "Albany-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release",
+   "site": "blake.sandia.gov",
+   "status": "PASSED",
+   "details": "Completed (Completed)",
+   "time_s": 0.11,
+   "cdash_mean_s": 1.78,
+   "cdash_std_s": 1.24,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.062,
+   "labels": [
+    "Basic",
+    "Forward",
+    "RegressFail"
+   ],
+   "measurements": {
+    "Exit Value": "132",
+    "Processors": "1"
+   },
+   "command": "/home/projects/x86-64-icelake-rocky8/external-packages/openmpi/4.1.5/gcc/12.2.0/bin/mpiexec \"-np\" \"1\" \"--map-by\" \"core\" \"/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildReleaseGcc/src/Albany\" \"input_RegressFail.yaml\"",
+   "path": "./tests/corePDEs/SteadyHeat2D",
+   "output_chars": 410,
+   "output_truncated": false
+  },
+  {
+   "id": "525856222",
+   "name": "PyAlbany_ExtremeEvent",
+   "build_id": "4278627",
+   "build_name": "Albany-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release",
+   "site": "blake.sandia.gov",
+   "status": "FAILED",
+   "details": "Completed (Failed)",
+   "time_s": 2.49,
+   "cdash_mean_s": 4.24,
+   "cdash_std_s": 0.84,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.587,
+   "labels": [],
+   "measurements": {
+    "Exit Value": "1",
+    "Processors": "1"
+   },
+   "command": "/home/projects/x86-64-icelake-rocky8/external-packages/openmpi/4.1.5/gcc/12.2.0/bin/mpiexec \"-np\" \"1\" \"--map-by\" \"core\" \"/home/projects/albany/tpls/python/gcc/12.2.0/openmpi/4.1.5/gcc-env/bin/python\" \"/home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildReleaseGcc/pyAlbany/tests/extremeEvent/thermal_steady.py\"",
+   "path": "./pyAlbany/tests/extremeEvent",
+   "output_chars": 1090,
+   "output_truncated": false
+  },
+  {
+   "id": "525903708",
+   "name": "landIce_EllipticMockModel_fwd",
+   "build_id": "4278707",
+   "build_name": "Albany-gcc-cuda",
+   "site": "pm-gpu",
+   "status": "FAILED",
+   "details": "Completed (Failed)",
+   "time_s": 14.35,
+   "cdash_mean_s": 5.58,
+   "cdash_std_s": 0.0,
+   "time_status": "PASSED",
+   "ratio_to_mean": 2.572,
+   "labels": [
+    "LandIce",
+    " Forward"
+   ],
+   "measurements": {
+    "Exit Value": "134",
+    "Processors": "1"
+   },
+   "command": "/usr/bin/srun \"-n\" \"4\" \"/pscratch/sd/j/jwatkins/nightlyCDashPerlmutterCuda/build/AlbBuildCudaGcc/src/Albany\" \"--kokkos-map-device-id-by=mpi_rank\" \"input_slab_mockmodel_fwd.yaml\"",
+   "path": "./tests/landIce/EllipticMockModel",
+   "output_chars": 38202,
+   "output_truncated": false
+  },
+  {
+   "id": "525903828",
+   "name": "corePDEs_SteadyHeat2DSS",
+   "build_id": "4278707",
+   "build_name": "Albany-gcc-cuda",
+   "site": "pm-gpu",
+   "status": "FAILED",
+   "details": "Completed (Failed)",
+   "time_s": 4.75,
+   "cdash_mean_s": 5.79,
+   "cdash_std_s": 0.0,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.82,
+   "labels": [
+    "Basic",
+    "Forward"
+   ],
+   "measurements": {
+    "Exit Value": "134",
+    "Processors": "1"
+   },
+   "command": "/usr/bin/srun \"-n\" \"4\" \"/pscratch/sd/j/jwatkins/nightlyCDashPerlmutterCuda/build/AlbBuildCudaGcc/src/Albany\" \"--kokkos-map-device-id-by=mpi_rank\" \"input.yaml\"",
+   "path": "./tests/corePDEs/SteadyHeat2DSS",
+   "output_chars": 24259,
+   "output_truncated": false
+  },
+  {
+   "id": "525976166",
+   "name": "ant-8-30km_pop_np16",
+   "build_id": "4279671",
+   "build_name": "AlbanyPerfTests-frontier-sfad",
+   "site": "frontier",
+   "status": "PASSED",
+   "details": "Completed",
+   "time_s": 3.69,
+   "cdash_mean_s": 4.78,
+   "cdash_std_s": 1.55,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.772,
+   "labels": [
+    "pop"
+   ],
+   "measurements": {
+    "Processors": "1"
+   },
+   "command": "/usr/bin/bash \"-lc\" \"srun --ntasks=16 --ntasks-per-node=8 --gpus-per-task=1 --gpu-bind=closest /lustre/orion/cli193/proj-shared/automated_testing/rocm/builds/AlbanyInstallSfad12/bin/Albany input_pop.yaml \"",
+   "path": "./perf_tests/ant-8-30km",
+   "output_chars": 1117,
+   "output_truncated": true
+  },
+  {
+   "id": "525976173",
+   "name": "green-1-10km_pop_np16",
+   "build_id": "4279671",
+   "build_name": "AlbanyPerfTests-frontier-sfad",
+   "site": "frontier",
+   "status": "PASSED",
+   "details": "Completed",
+   "time_s": 11.57,
+   "cdash_mean_s": 12.32,
+   "cdash_std_s": 0.93,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.939,
+   "labels": [
+    "pop"
+   ],
+   "measurements": {
+    "Processors": "1"
+   },
+   "command": "/usr/bin/bash \"-lc\" \"srun --ntasks=16 --ntasks-per-node=8 --gpus-per-task=1 --gpu-bind=closest /lustre/orion/cli193/proj-shared/automated_testing/rocm/builds/AlbanyInstallSfad12/bin/Albany input_pop.yaml \"",
+   "path": "./perf_tests/green-1-10km",
+   "output_chars": 1117,
+   "output_truncated": true
+  },
+  {
+   "id": "525976180",
+   "name": "humboldt-1-10km_cop_fea_np16",
+   "build_id": "4279671",
+   "build_name": "AlbanyPerfTests-frontier-sfad",
+   "site": "frontier",
+   "status": "PASSED",
+   "details": "Completed",
+   "time_s": 6.75,
+   "cdash_mean_s": 7.0,
+   "cdash_std_s": 0.94,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.964,
+   "labels": [],
+   "measurements": {
+    "Processors": "1"
+   },
+   "command": "/usr/bin/bash \"-lc\" \"srun --ntasks=16 --ntasks-per-node=8 --gpus-per-task=1 --gpu-bind=closest /lustre/orion/cli193/proj-shared/automated_testing/rocm/builds/AlbanyInstallSfad24/bin/Albany input_cop_fea.yaml \"",
+   "path": "./perf_tests/humboldt-1-10km",
+   "output_chars": 1117,
+   "output_truncated": true
+  },
+  {
+   "id": "526026624",
+   "name": "ant-8-30km_pop_np96",
+   "build_id": "4279870",
+   "build_name": "AlbanyPerfTests-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release-sfad",
+   "site": "blake.sandia.gov",
+   "status": "FAILED",
+   "details": "Completed (Failed)",
+   "time_s": 0.2,
+   "cdash_mean_s": 2.45,
+   "cdash_std_s": 0.84,
+   "time_status": "PASSED",
+   "ratio_to_mean": 0.082,
+   "labels": [
+    "pop"
+   ],
+   "measurements": {
+    "Exit Value": "132",
+    "Processors": "1"
+   },
+   "command": "/usr/bin/bash \"-lc\" \"mpirun -n 96 --map-by core /home/projects/albany/nightlyCDashAlbanyBlake/build-gcc/AlbBuildGccSFad12/src/Albany input_pop.yaml \"",
+   "path": "./perf_tests/ant-8-30km",
+   "output_chars": 443,
+   "output_truncated": false
+  },
+  {
+   "id": "526026636",
+   "name": "green-1-10km_vel_gpu_np96",
+   "build_id": "4279870",
+   "build_name": "AlbanyPerfTests-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release-sfad",
+   "site": "blake.sandia.gov",
+   "status": "NOT_RUN",
+   "details": "Fixture dependency failed",
+   "time_s": 0.0,
+   "cdash_mean_s": 130.4,
+   "cdash_std_s": 10.86,
+   "time_status": "PASSED",
+   "ratio_to_mean": null,
+   "labels": [],
+   "measurements": {
+    "Processors": "1"
+   },
+   "command": "",
+   "path": "./perf_tests/green-1-10km",
+   "output_chars": 47,
+   "output_truncated": false
+  },
+  {
+   "id": "526026645",
+   "name": "humboldt-1-10km_cop_fea_np96",
+   "build_id": "4279870",
+   "build_name": "AlbanyPerfTests-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release-sfad",
+   "site": "blake.sandia.gov",
+   "status": "NOT_RUN",
+   "details": "Fixture dependency failed",
+   "time_s": 0.0,
+   "cdash_mean_s": 12.02,
+   "cdash_std_s": 0.84,
+   "time_status": "PASSED",
+   "ratio_to_mean": null,
+   "labels": [],
+   "measurements": {
+    "Processors": "1"
+   },
+   "command": "",
+   "path": "./perf_tests/humboldt-1-10km",
+   "output_chars": 50,
+   "output_truncated": false
+  },
+  {
+   "id": "526026649",
+   "name": "humboldt-1-10km_cop_if2_slu_np96",
+   "build_id": "4279870",
+   "build_name": "AlbanyPerfTests-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release-sfad",
+   "site": "blake.sandia.gov",
+   "status": "NOT_RUN",
+   "details": "Fixture dependency failed",
+   "time_s": 0.0,
+   "cdash_mean_s": 110.16,
+   "cdash_std_s": 0.84,
+   "time_status": "PASSED",
+   "ratio_to_mean": null,
+   "labels": [],
+   "measurements": {
+    "Processors": "1"
+   },
+   "command": "",
+   "path": "./perf_tests/humboldt-1-10km",
+   "output_chars": 50,
+   "output_truncated": false
+  },
+  {
+   "id": "526026650",
+   "name": "humboldt-1-10km_cop_fro_slu_np96",
+   "build_id": "4279870",
+   "build_name": "AlbanyPerfTests-Linux-4.18.0-553.77.1.el8_10.x86_64-gcc-12.2.0-Release-sfad",
+   "site": "blake.sandia.gov",
+   "status": "NOT_RUN",
+   "details": "Fixture dependency failed",
+   "time_s": 0.0,
+   "cdash_mean_s": 96.56,
+   "cdash_std_s": 0.84,
+   "time_status": "PASSED",
+   "ratio_to_mean": null,
+   "labels": [],
+   "measurements": {
+    "Processors": "1"
+   },
+   "command": "",
+   "path": "./perf_tests/humboldt-1-10km",
+   "output_chars": 50,
+   "output_truncated": false
+  }
+ ],
+ "sites": {
+  "blake.sandia.gov": {
+   "processorVendor": "GenuineIntel",
+   "processorModelName": "Intel(R) Xeon(R) Platinum 8468",
+   "numberLogicalCpus": 192,
+   "numberPhysicalCpus": 96,
+   "totalPhysicalMemory": 257578,
+   "processorClockFrequency": 3800,
+   "description": null
+  },
+  "pm-gpu": {
+   "processorVendor": "AuthenticAMD",
+   "processorModelName": null,
+   "numberLogicalCpus": 128,
+   "numberPhysicalCpus": 64,
+   "totalPhysicalMemory": 257232,
+   "processorClockFrequency": 2450,
+   "description": null
+  },
+  "pm-cpu": {
+   "processorVendor": "AuthenticAMD",
+   "processorModelName": null,
+   "numberLogicalCpus": 256,
+   "numberPhysicalCpus": 128,
+   "totalPhysicalMemory": 515136,
+   "processorClockFrequency": 3143,
+   "description": null
+  },
+  "frontier": {
+   "processorVendor": "AuthenticAMD",
+   "processorModelName": "AMD EPYC 7763 64-Core Processor",
+   "numberLogicalCpus": 128,
+   "numberPhysicalCpus": 64,
+   "totalPhysicalMemory": 514376,
+   "processorClockFrequency": 2445,
+   "description": null
+  }
+ }
+}

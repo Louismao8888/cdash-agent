@@ -1,5 +1,5 @@
 # local data and caches (large, regenerable)
-data/
+/data/
 .venv/
 __pycache__/
 *.pyc

@@ -2,6 +2,13 @@
 
 `@tool` turns a typed, documented Python function into a JSON-schema tool: the summary line(s) of
 the docstring become the description and the "Args:" section becomes per-parameter descriptions.
+
+Every tool has a permission level:
+    read    local data only
+    fetch   may query CDash/GitHub over the network (read-only)
+    memory  writes the agent's own store (notes, incident status); no external effect
+    write   changes something outside the agent (files in a repo, a PR). The agent loop never runs these
+            directly: it records a proposal that a human must /approve (see agent.Agent._run_tool).
 """
 
 from __future__ import annotations
@@ -17,7 +24,8 @@ from typing import Any, Callable
 import pydantic
 
 from daydata import DayData
-from snapshot import load_or_fetch
+
+LEVELS = ("read", "fetch", "memory", "write")
 
 
 @dataclass
@@ -27,6 +35,8 @@ class Tool:
     parameters: dict
     fn: Callable[..., str]
     args_model: type[pydantic.BaseModel]
+    level: str = "read"
+    preview: Callable[..., str] | None = None  # write tools: what would change, shown before approval
 
     def spec(self) -> dict:
         return {"type": "function",
@@ -34,6 +44,8 @@ class Tool:
 
     def parse(self, arguments: str | dict | None) -> dict:
         args = json.loads(arguments) if isinstance(arguments, str) and arguments.strip() else (arguments or {})
+        if args is None:  # some models send the literal "null" for no arguments
+            args = {}
         return self.args_model.model_validate(args).model_dump()
 
     def call(self, arguments: str | dict | None) -> str:
@@ -66,7 +78,17 @@ def _strip_titles(schema: Any) -> Any:
     return schema
 
 
-def tool(fn: Callable[..., str]) -> Tool:
+def tool(fn: Callable[..., str] | None = None, *, level: str = "read",
+         preview: Callable[..., str] | None = None):
+    """Use as @tool or @tool(level="fetch")."""
+    if fn is None:
+        return lambda f: _make_tool(f, level, preview)
+    return _make_tool(fn, level, preview)
+
+
+def _make_tool(fn: Callable[..., str], level: str, preview: Callable[..., str] | None) -> Tool:
+    if level not in LEVELS:
+        raise ValueError(f"unknown tool level {level!r}")
     description, arg_docs = _parse_docstring(fn.__doc__)
     hints = typing.get_type_hints(fn)
     fields = {}
@@ -74,16 +96,17 @@ def tool(fn: Callable[..., str]) -> Tool:
         default = ... if p.default is inspect.Parameter.empty else p.default
         fields[name] = (hints[name], pydantic.Field(default=default, description=arg_docs.get(name)))
     # LLMs often send ids as numbers; accept them for str parameters.
-    model = pydantic.create_model(f"{fn.__name__}_args", __config__=pydantic.ConfigDict(coerce_numbers_to_str=True),
+    model = pydantic.create_model(f"{fn.__name__}_args",
+                                  __config__=pydantic.ConfigDict(coerce_numbers_to_str=True, extra="forbid"),
                                   **fields)
     schema = _strip_titles(model.model_json_schema())
     schema.setdefault("properties", {})
     schema["additionalProperties"] = False
-    return Tool(fn.__name__, description, schema, fn, model)
+    return Tool(fn.__name__, description, schema, fn, model, level, preview)
 
 
 def make_tools(state: dict) -> list[Tool]:
-    """Tools close over `state["day"]` so the REPL can swap the underlying day."""
+    """Day-level tools. They close over `state["day"]` so the REPL can swap the underlying day."""
 
     def day() -> DayData:
         return state["day"]
@@ -140,7 +163,7 @@ def make_tools(state: dict) -> list[Tool]:
             site: Optional substring of the site name.
             label: Optional exact CTest label, e.g. "pop".
             sort_by: "name" (default), "time" (slowest first) or "ratio" (largest time/mean first).
-            limit: Max rows to return (default 50, max 300).
+            limit: Max rows to return (default 50, max 100).
         """
         return day().find_tests(name_contains, status, build_id, build_name_contains, site, label, sort_by, limit)
 
@@ -195,7 +218,7 @@ def make_tools(state: dict) -> list[Tool]:
         """
         return day().slow_tests(min_ratio, min_seconds, build_name_contains, limit)
 
-    @tool
+    @tool(level="fetch")
     def test_history(test_name: str, build_name: str, days: int = 30) -> str:
         """Wall time, status and Albany/Trilinos commit of one test over the previous N days, queried live
         from CDash. Use it to tell a real change from noise and to see when versions changed.
@@ -207,7 +230,7 @@ def make_tools(state: dict) -> list[Tool]:
         """
         return day().test_history(test_name, build_name, min(days, 120))
 
-    @tool
+    @tool(level="fetch")
     def compare_with_date(other_date: str | None = None, min_seconds: float = 5.0, limit: int = 40) -> str:
         """Compare the current day with another day (default: the previous day): builds that appeared or
         disappeared, per-build test count / build error / commit / configure changes, tests whose status
@@ -219,10 +242,9 @@ def make_tools(state: dict) -> list[Tool]:
             limit: Max rows per section (default 40).
         """
         ref = date.fromisoformat(other_date) if other_date else day().date - timedelta(days=1)
-        snap, outputs = load_or_fetch(ref, log=lambda *_: None)
-        return day().compare_with(DayData(snap, outputs, day().client), min_seconds, limit)
+        return day().compare_with(state["ds"].day(ref), min_seconds, limit)
 
-    @tool
+    @tool(level="fetch")
     def cdash_graphql(query: str, variables_json: str | None = None) -> str:
         """Run a read-only GraphQL query against https://my.cdash.org/graphql for anything the other tools
         do not cover. Albany is project id "688". Useful types: project(id){builds(first,after,filters)},
