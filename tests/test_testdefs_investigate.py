@@ -71,8 +71,8 @@ def test_investigate_ground_truth_offline(ds, repos, store):
     assert "perf_tests/humboldt-1-10km/input_cop_fea.yaml" in pt["touches_failing_definitions"]
     text = investigate.render(ev)
     assert "PR #1222" in text and "points to the Albany change" in text
-    # cached by commit range
-    assert store.get_investigation(next(iter(store._q("SELECT range_key FROM investigations")))["range_key"])
+    # evidence built offline (no PR titles/descriptions) is never cached
+    assert store._q("SELECT range_key FROM investigations") == []
 
 
 @needs_repos
@@ -93,8 +93,9 @@ def test_investigation_contains_code_and_is_versioned(ds, repos, store):
     dx = ev["code"]["albany"]["units"][0]["diff_excerpt"]
     assert dx["files"] and all(f.startswith("src/landIce/") for f in dx["files"])
     assert "@@" in dx["text"]
-    keys = [r["range_key"] for r in store._q("SELECT range_key FROM investigations")]
-    assert keys and all(k.startswith(f"v{investigate.INVESTIGATE_VERSION}|") for k in keys)
+    # cache keys carry the logic version: put a complete result under an old version and check it is not used
+    store.put_investigation("v1|stale", {"albany": {"status": "changed", "units": []}})
+    assert investigate.investigate(inc, ds, repos, store, use_api=False)["code"]["albany"]["n_commits"] == 3
     assert "code diff excerpt of the top suspect" in investigate.render(ev)
 
 
