@@ -10,12 +10,14 @@ Layout on disk:
 
 Usage:
     python snapshot.py 2026-10-03 [--refresh]
+    python snapshot.py 2026-09-27 2026-10-10      # a range of days
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from collections import Counter
@@ -24,10 +26,16 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from cdash_client import CDASH_URL, CDashClient
+from cdash_client import CDASH_URL, CDashClient, cdash_time
 
 DEFAULT_PROJECT_ID = "688"  # Albany on my.cdash.org
 DATA_DIR = Path(__file__).parent / "data"
+# v2: corrected build times (see cdash_client.cdash_time), build stamp, test path, day membership
+# decided locally from corrected start times.
+SCHEMA_VERSION = 2
+# Builds keep receiving resubmitted test results for hours after the testing day ends (e.g. a
+# pm-gpu build started 22:17 ET got its second batch of results at 15:48 ET the next day).
+SETTLE = timedelta(hours=12)
 
 # Banner Albany prints at startup. Passed-test output is truncated by CTest to 1024 bytes,
 # so on some machines only failed tests still carry it; we take the majority per build.
@@ -93,21 +101,29 @@ def _summarize_test(raw: dict, build: dict) -> dict:
             m["name"]: m["value"] for m in raw.get("testMeasurements") or [] if m["name"] != "Environment"
         },
         "command": raw.get("command"),
+        "path": raw.get("path"),  # CTest working dir relative to the build dir, e.g. ./tests/landIce/FO_GIS
         "output_chars": len(output),
         "output_truncated": TRUNCATION_MARKER in output,
     }
     return rec
 
 
-def _fetch_build(client: CDashClient, b: dict) -> tuple[dict, list[dict], dict[str, str]]:
+def _local_iso(value: str | None, tz: ZoneInfo) -> str | None:
+    t = cdash_time(value)
+    return t.astimezone(tz).isoformat() if t else None
+
+
+def _fetch_build(client: CDashClient, b: dict, tz: ZoneInfo) -> tuple[dict, list[dict], dict[str, str]]:
     build = {
         "id": b["id"],
         "name": b["name"],
         "type": b["buildType"],
+        "stamp": b.get("stamp"),  # CTest build stamp, e.g. 20261007-0100-Nightly
         "site": b["site"]["name"],
         "site_id": b["site"]["id"],
-        "start": b["startTime"],
-        "end": b["endTime"],
+        "start": _local_iso(b["startTime"], tz),  # project timezone, corrected
+        "end": _local_iso(b["endTime"], tz),
+        "submitted": _local_iso(b.get("submissionTime"), tz),
         "os": " ".join(x for x in [b.get("operatingSystemName"), b.get("operatingSystemRelease"),
                                    b.get("operatingSystemPlatform")] if x),
         "compiler": " ".join(x for x in [b.get("compilerName"), b.get("compilerVersion")] if x) or None,
@@ -161,14 +177,19 @@ def fetch_snapshot(day: date, project_id: str = DEFAULT_PROJECT_ID, client: CDas
     client = client or CDashClient()
     project = client.get_project(project_id)
     start, end = day_window(day, project["nightlyTime"])
+    tz = start.tzinfo
     log(f"[snapshot] {project['name']} {day}: builds from {start.isoformat()} to {end.isoformat()}")
 
-    build_nodes = list(client.iter_builds(project_id, start.isoformat(), end.isoformat()))
+    # CDash's timestamps are mislabelled (see cdash_time), so query a wider range and decide day
+    # membership locally from the corrected start time.
+    margin = timedelta(hours=6)
+    nodes = client.iter_builds(project_id, (start - margin).isoformat(), (end + margin).isoformat())
+    build_nodes = [b for b in nodes if start <= cdash_time(b["startTime"]) < end]
     log(f"[snapshot] {len(build_nodes)} builds; fetching tests ...")
 
     builds, tests, outputs = [], [], {}
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for build, btests, bout in pool.map(lambda b: _fetch_build(client, b), build_nodes):
+        for build, btests, bout in pool.map(lambda b: _fetch_build(client, b, tz), build_nodes):
             builds.append(build)
             tests.extend(btests)
             outputs.update(bout)
@@ -180,8 +201,9 @@ def fetch_snapshot(day: date, project_id: str = DEFAULT_PROJECT_ID, client: CDas
         sites[s["name"]] = s.get("mostRecentInformation")
 
     builds.sort(key=lambda b: b["start"])
-    now = datetime.now(tz=end.tzinfo)
+    now = datetime.now(tz=tz)
     snap = {
+        "schema_version": SCHEMA_VERSION,
         "project": project["name"],
         "project_id": project_id,
         "cdash_url": CDASH_URL,
@@ -189,7 +211,8 @@ def fetch_snapshot(day: date, project_id: str = DEFAULT_PROJECT_ID, client: CDas
         "date": day.isoformat(),
         "window_start": start.isoformat(),
         "window_end": end.isoformat(),
-        "complete": now >= end,  # False while the testing day is still in progress
+        # False while the day is in progress or results may still be resubmitted (SETTLE).
+        "complete": now >= end + SETTLE,
         "fetched_at": now.isoformat(timespec="seconds"),
         "builds": builds,
         "tests": tests,
@@ -198,20 +221,54 @@ def fetch_snapshot(day: date, project_id: str = DEFAULT_PROJECT_ID, client: CDas
     return snap, outputs
 
 
+def _write_atomic(path: Path, text: str) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+def _is_current(snap: dict) -> bool:
+    return snap.get("complete") and snap.get("schema_version", 1) >= SCHEMA_VERSION
+
+
+def load_snapshot(day: date, project_name: str = "Albany", project_id: str = DEFAULT_PROJECT_ID,
+                  offline: bool = False, log=print) -> dict:
+    """snapshot.json only (about 1 MB/day), for scans over many days. Fetches if needed unless offline."""
+    path = snapshot_dir(project_name, day) / "snapshot.json"
+    if path.exists():
+        snap = json.loads(path.read_text())
+        if offline or _is_current(snap):
+            return snap
+    if offline:
+        raise FileNotFoundError(f"no cached CDash snapshot for {day} (offline mode)")
+    snap, _ = load_or_fetch(day, project_name, project_id, refresh=True, log=log)
+    return snap
+
+
+def load_outputs(day: date, project_name: str = "Albany") -> dict[str, str]:
+    path = snapshot_dir(project_name, day) / "outputs.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
 def load_or_fetch(day: date, project_name: str = "Albany", project_id: str = DEFAULT_PROJECT_ID,
-                  refresh: bool = False, log=print) -> tuple[dict, dict[str, str]]:
+                  refresh: bool = False, offline: bool = False, log=print) -> tuple[dict, dict[str, str]]:
+    """Cached snapshot + outputs. Refetches days that were still in progress or use an older schema.
+    In offline mode it never touches the network and never overwrites the cache."""
     d = snapshot_dir(project_name, day)
     snap_path, out_path = d / "snapshot.json", d / "outputs.json"
     if not refresh and snap_path.exists() and out_path.exists():
         snap = json.loads(snap_path.read_text())
-        if snap.get("complete"):
+        if offline or _is_current(snap):
             log(f"[snapshot] loaded cached {snap_path}")
             return snap, json.loads(out_path.read_text())
-        log("[snapshot] cached day was still in progress; refetching")
+        reason = "still in progress" if not snap.get("complete") else "an older format"
+        log(f"[snapshot] cached day is {reason}; refetching")
+    if offline:
+        raise FileNotFoundError(f"no cached CDash snapshot for {day} (offline mode)")
     snap, outputs = fetch_snapshot(day, project_id, log=log)
     d.mkdir(parents=True, exist_ok=True)
-    snap_path.write_text(json.dumps(snap, indent=1))
-    out_path.write_text(json.dumps(outputs))
+    _write_atomic(out_path, json.dumps(outputs))
+    _write_atomic(snap_path, json.dumps(snap, indent=1))
     log(f"[snapshot] saved {snap_path} ({len(snap['builds'])} builds, {len(snap['tests'])} tests)")
     return snap, outputs
 
@@ -219,11 +276,15 @@ def load_or_fetch(day: date, project_name: str = "Albany", project_id: str = DEF
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("date", type=date.fromisoformat)
+    p.add_argument("until", nargs="?", type=date.fromisoformat, help="optional last date of a range")
     p.add_argument("--refresh", action="store_true", help="ignore the local cache")
     args = p.parse_args(argv)
-    snap, _ = load_or_fetch(args.date, refresh=args.refresh)
-    status = Counter(t["status"] for t in snap["tests"])
-    print(f"{snap['date']}: {len(snap['builds'])} builds, {len(snap['tests'])} tests {dict(status)}")
+    d = args.date
+    while d <= (args.until or args.date):
+        snap, _ = load_or_fetch(d, refresh=args.refresh)
+        status = Counter(t["status"] for t in snap["tests"])
+        print(f"{snap['date']}: {len(snap['builds'])} builds, {len(snap['tests'])} tests {dict(status)}")
+        d += timedelta(days=1)
 
 
 if __name__ == "__main__":

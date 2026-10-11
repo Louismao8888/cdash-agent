@@ -6,6 +6,7 @@ Public projects need no authentication. All queries here are read-only.
 from __future__ import annotations
 
 import time
+from datetime import datetime, timezone
 from typing import Any, Iterator
 
 import requests
@@ -15,6 +16,19 @@ CDASH_URL = "https://my.cdash.org"
 
 class CDashError(RuntimeError):
     pass
+
+
+def cdash_time(value: str | None) -> datetime | None:
+    """Parse a GraphQL timestamp into a correct, timezone-aware datetime.
+
+    my.cdash.org returns UTC wall-clock times labelled with the server's offset
+    (e.g. "2026-10-07T09:01:31-04:00" for a build that started 09:01:31 UTC; verified against
+    the epoch in api/v1/index.php and against CTest's own "Start testing: 03:01 MDT").
+    So the digits are UTC and the offset must be discarded.
+    """
+    if not value:
+        return None
+    return datetime.fromisoformat(value).replace(tzinfo=timezone.utc)
 
 
 class CDashClient:
@@ -35,11 +49,11 @@ class CDashClient:
                     json={"query": query, "variables": variables or {}},
                     timeout=self.timeout,
                 )
-                if resp.status_code >= 500:
+                if resp.status_code >= 500 or resp.status_code == 429:
                     raise CDashError(f"HTTP {resp.status_code} from CDash")
                 resp.raise_for_status()
                 payload = resp.json()
-            except (requests.ConnectionError, requests.Timeout, CDashError) as exc:
+            except (requests.ConnectionError, requests.Timeout, CDashError, ValueError) as exc:
                 last_exc = exc
                 time.sleep(2**attempt)
                 continue
@@ -130,7 +144,7 @@ query($build: ID, $first: Int!, $after: String) {
       pageInfo { hasNextPage endCursor }
       edges { node {
         id name status details runningTime meanRunningTime stdDevRunningTime timeStatusCategory
-        startTime command output
+        startTime command path output
         testMeasurements { name type value }
         labels { edges { node { text } } }
       } }
