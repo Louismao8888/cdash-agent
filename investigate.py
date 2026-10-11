@@ -360,8 +360,15 @@ def summarize(ev: dict) -> list[str]:
     """Deterministic findings, phrased as facts with their basis. The LLM writes the explanation."""
     out = []
     if ev["code_changed"] is False:
-        out.append("Neither Albany nor Trilinos changed between the last passing and first failing run: "
-                   "a code change in these repositories cannot explain it (look at environment, machine, inputs).")
+        pt = ev.get("perf_tests") or {}
+        if pt.get("status") == "changed":
+            out.append("Neither Albany nor Trilinos changed between the last passing and first failing run, but "
+                       f"ali-perf-tests did ({pt['n_commits']} commits in the window): check those test-input "
+                       "changes before blaming the environment.")
+        else:
+            out.append("Neither Albany nor Trilinos changed between the last passing and first failing run"
+                       + (" and ali-perf-tests had no commits in the window" if pt.get("status") == "unchanged" else "")
+                       + ": a code change cannot explain it (look at environment, machine, inputs).")
     be = ev.get("build_errors") or {}
     if be:
         out.append(f"Build {be['build_id']} has {be['count']} build errors, e.g. "

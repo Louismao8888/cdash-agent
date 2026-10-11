@@ -73,3 +73,13 @@ def test_investigate_ground_truth_offline(ds, repos, store):
     assert "PR #1222" in text and "points to the Albany change" in text
     # cached by commit range
     assert store.get_investigation(next(iter(store._q("SELECT range_key FROM investigations")))["range_key"])
+
+
+@needs_repos
+def test_perf_tests_window_checked_without_code_change(ds, repos, store):
+    incs = regress.group(regress.detect(ds, date(2026, 10, 7)))
+    inc = next(i for i in incs if i["site"] == "frontier" and i["code_changed"] is False)
+    ev = investigate.investigate(inc, ds, repos, store, use_api=False)
+    assert ev["code"]["albany"]["status"] == "unchanged" and ev["code"]["trilinos"]["status"] == "unchanged"
+    assert ev["perf_tests"]["status"] in ("changed", "unchanged")
+    assert "ali-perf-tests" in ev["summary"][0]

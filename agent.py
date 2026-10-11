@@ -274,7 +274,8 @@ def triage_report(ds: DayStore, d: date, store: Store, repos: Repos, perf: PerfD
     out = [regress.render_scan(scan, incidents, limit=30)]
     for inc in incidents:
         out.append("\n" + "=" * 100 + "\n" + regress.render_incident(store.incident(inc["id"]) or inc, max_tests=6))
-        if investigate_all and inc["code_changed"] is not False:
+        # Perf tests can also break through ali-perf-tests (inputs), even when Albany/Trilinos did not change.
+        if investigate_all and (inc["code_changed"] is not False or "ali-perf-tests" in inc["ranges"]):
             ev = inv.investigate(inc, ds, repos, store)
             out.append("\n" + inv.render(ev))
             if router is not None:
