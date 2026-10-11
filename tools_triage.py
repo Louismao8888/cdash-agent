@@ -132,7 +132,7 @@ def make_triage_tools(state: dict) -> list[Tool]:
             js = inv.judge(ev, state["repos"], state["router"])
             text += "\n\nSub-call judgements (cheap model, verify against the evidence above):\n" + "\n".join(
                 f"- {j['repo']} PR #{j['pr']} {j['title']}: {j['judgement']}" for j in js)
-        return clip(text, 14000)
+        return clip(text, 17000)  # evidence incl. a ~4.5k diff excerpt; ~4k tokens
 
     @tool(level="fetch")
     def commit_range(repo: str, base: str, head: str, first_parent: bool = True, path: str | None = None,
