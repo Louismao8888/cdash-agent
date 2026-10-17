@@ -94,14 +94,15 @@ def test_range_evidence_same_commit_is_unchanged_without_lookup():
 
 def test_openai_client_has_short_timeout():
     c = LLMClient(api_key="test-not-a-key")
-    assert c.client.timeout == 60 and c.client.max_retries == 1
+    assert c.client.timeout == 60 and c.client.max_retries == 0   # retries are done by ModelRouter
 
 
 class FlakyLLM:
     def __init__(self, failures):
         self.failures, self.calls = failures, []
 
-    def chat(self, model, messages, tools=None, tool_choice=None, max_tokens=0, extra_body=None, response_format=None):
+    def chat(self, model, messages, tools=None, tool_choice=None, max_tokens=0, extra_body=None, response_format=None,
+             timeout_s=None):
         self.calls.append({"model": model, "extra_body": extra_body})
         if len(self.calls) <= self.failures:
             raise EmptyResponse("OpenRouter returned no choices")
@@ -127,15 +128,31 @@ def test_empty_choices_twice_still_raises():
     assert [c["model"] for c in client.calls] == ["m/only:free", "m/only:free"]
 
 
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
 def test_question_deadline_forces_final_answer(ds, store, repos, fake_llm, monkeypatch):
-    clock = iter([0.0, 1.0, 1000.0, 1000.0, 1000.0])
-    monkeypatch.setattr(agent_mod.time, "monotonic", lambda: next(clock))
+    clock = Clock()
+    monkeypatch.setattr(agent_mod.time, "monotonic", clock)
     monkeypatch.setattr(agent_mod, "QUESTION_DEADLINE_S", 150)
+
+    def slow_tool(**kw):
+        clock.t = 1000.0          # the tool round runs past the deadline
+        return "10 builds"
+
     client = fake_llm([("tools", [("list_builds", {})]), ("text", "10 builds.")])
-    out = make_agent(ds, store, repos, client).ask("how many builds?")
+    agent = make_agent(ds, store, repos, client)
+    agent.tools["list_builds"] = replace(agent.tools["list_builds"], fn=slow_tool)
+    out = agent.ask("how many builds?")
     assert out == "10 builds."
-    assert client.calls[0]["tool_choice"] == "auto"
+    assert client.calls[0]["tool_choice"] == "auto" and client.calls[0]["timeout_s"] == pytest.approx(90)
     assert client.calls[1]["tool_choice"] == "none"
+    assert client.calls[1]["timeout_s"] == pytest.approx(agent_mod.FINAL_ROUND_S)   # final round: grace only
     assert "used up" in client.calls[1]["messages"][-1]["content"]
 
 

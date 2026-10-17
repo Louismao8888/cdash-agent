@@ -538,7 +538,9 @@ def investigate(inc: dict, ds: DayStore, repos: Repos, store=None, use_api: bool
                 "build": inc["build"], "n_tests": inc["n_tests"], "code_changed": inc["code_changed"],
                 "code": code, "perf_tests": _perf_tests_window(repos, inc, def_paths), "definitions": defs,
                 "build_errors": berr, "config": config,
-                "stability": first.get("stability", {}), "config_changes": first.get("config_changes", [])}
+                "stability": first.get("stability", {}), "config_changes": first.get("config_changes", []),
+                "stability_tests": [{"test": t["key"][-1] if t.get("key") else "?", **(t.get("stability") or {})}
+                                    for t in inc["transitions"]]}
     evidence["summary"] = summarize(evidence)
     return evidence
 
@@ -569,8 +571,19 @@ def summarize(ev: dict) -> list[str]:
                                + (" and " if m.get("files") and m.get("identifiers") else "")
                                + (f"code mentioning {', '.join(m['identifiers'])}" if m.get("identifiers") else ""))
     st = ev.get("stability") or {}
-    if st.get("inference"):
+    per_test = ev.get("stability_tests") or []
+    flaky = [s for s in per_test if s.get("intermittent")]
+    if st.get("inference") and not (flaky and st.get("intermittent")):
         out.append(f"Stability: {st['inference']}.")
+    if flaky:
+        out.append(f"Stability: {len(flaky)} of {len(per_test)} failing tests passed again on a later day (with the "
+                   "code that failed, or before failing again): the failure is intermittent, so a code change in "
+                   "this range is unlikely to be the cause ("
+                   + "; ".join(f"{s['test']}: {', '.join(s['statuses'])}" for s in flaky[:4]) + ").")
+    elif any(s.get("passed_again") for s in per_test) and not st.get("inference"):
+        out.append("Stability: some failing tests passed again later with newer code ("
+                   + "; ".join(f"{s['test']}: {', '.join(s['statuses'])}" for s in per_test if s.get("passed_again"))
+                   + "): either intermittent or fixed by a later change.")
     for name in ("albany", "trilinos"):
         r = ev["code"][name]
         if r.get("status") == "unchanged":

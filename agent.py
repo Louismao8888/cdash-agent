@@ -45,7 +45,7 @@ import requests
 import investigate as inv
 import regress
 from history import DayStore
-from llm import OPENROUTER_BASE_URL, PROFILES, BudgetExceeded, ModelRouter
+from llm import OPENROUTER_BASE_URL, PROFILES, BudgetExceeded, EmptyResponse, LLMTimeout, ModelRouter
 from memory import SessionMemory
 from perfdata import PerfData
 from repos import Repos
@@ -55,6 +55,7 @@ from tools_triage import make_triage_tools
 
 MAX_STEPS = 12  # tool-call rounds per question; the last round forces a text answer
 QUESTION_DEADLINE_S = float(os.environ.get("AGENT_QUESTION_DEADLINE_S", "150"))  # wall clock, then answer now
+FINAL_ROUND_S = float(os.environ.get("AGENT_FINAL_ROUND_S", "25"))  # extra time the forced final answer may take
 
 INSTRUCTIONS = """\
 You are a test-triage assistant for the Albany / Albany Land Ice (ALI) nightly testing on CDash \
@@ -109,7 +110,9 @@ CODE_MODE = """
 CODE MODE is on for this question: the user requires that you read the actual code change. Before your final
 answer you must call show_diff at least once on the most relevant source file of the top suspect (the diff
 excerpt in investigate's result names candidate files). Quote or paraphrase the specific changed lines you rely
-on, with file names. Do not answer from PR descriptions alone.
+on, with file names. Do not answer from PR descriptions alone. If the failure is intermittent (the evidence says it
+passed again on a later day with the same or newer code), do not attribute it to a diff: say a code change is
+unlikely to be the cause, even if you read one.
 """
 ANSWER_NUDGE = ("[code mode] Your reply is not a complete answer. Write the full analysis for the user now (do not "
                 "call tools): the proposed cause, the specific files and changed lines you read and what they change, "
@@ -254,9 +257,10 @@ class Agent:
         self.state["judgements"] = []
         self.state["code_ranges_found"] = False   # set by investigate when it finds a range with code changes
         deadline = time.monotonic() + QUESTION_DEADLINE_S
+        out_of_time = False
         for step in range(MAX_STEPS):
             # Past the deadline the next round is the last one: no more tools, answer from what is there.
-            final_round = step == MAX_STEPS - 1 or time.monotonic() >= deadline
+            final_round = out_of_time or step == MAX_STEPS - 1 or time.monotonic() >= deadline
             sys_msg = self.system_message()
             if require_code:
                 sys_msg = {**sys_msg, "content": sys_msg["content"] + CODE_MODE}
@@ -268,7 +272,18 @@ class Agent:
             choice = "none" if final_round else (
                 {"type": "function", "function": {"name": "show_diff"}} if force_diff else "auto")
             force_diff = False
-            res = self.router.chat("orchestrator", messages, tools=self.tool_specs, tool_choice=choice)
+            # Every request ends by the deadline; the final round gets FINAL_ROUND_S more, so a question takes at
+            # most about QUESTION_DEADLINE_S + FINAL_ROUND_S (plus the time of tools already running).
+            req_deadline = max(deadline, time.monotonic()) + FINAL_ROUND_S if final_round else deadline
+            try:
+                res = self.router.chat("orchestrator", messages, tools=self.tool_specs, tool_choice=choice,
+                                       deadline=req_deadline)
+            except (LLMTimeout, EmptyResponse) as exc:
+                if final_round:
+                    return (f"(No answer: the model did not respond in time ({type(exc).__name__}). The tool "
+                            "results gathered so far are kept; ask again, or try a narrower question.)")
+                out_of_time = True
+                continue
             if final_round and res.tool_calls:
                 res.message.pop("tool_calls", None)
                 res.tool_calls = []
