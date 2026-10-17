@@ -35,3 +35,26 @@ def test_evidence_refs():
 def test_split_diff_per_file():
     diff = "diff --git a/x.cpp b/x.cpp\n+a\ndiff --git a/y.h b/y.h\n-b\n"
     assert [p for p, _ in gr.split_diff(diff)] == ["x.cpp", "y.h"]
+
+
+def test_every_ui_string_exists_in_both_languages():
+    import re
+    from pathlib import Path
+
+    import gui_i18n
+
+    assert all(len(pair) == 2 and all(pair) for pair in gui_i18n.STRINGS.values())
+    root = Path(__file__).resolve().parents[1]
+    used = set()
+    for name in ("gui.py", "gui_render.py"):
+        used |= set(re.findall(r'\btr\("([\w-]+)"', (root / name).read_text()))
+    used |= {f"st_{s}" for s in ("open", "needs-human", "explained", "dismissed")}
+    used |= {f"conf_{c}" for c in ("high", "medium", "low")}
+    used |= {f"col_{c}" for c in ("cmp", "computed", "expected", "abs", "rel", "last")}
+    assert used - set(gui_i18n.STRINGS) == set()
+    gui_i18n.LANG = "zh"
+    try:
+        assert gui_i18n.t("n_new", n=3) == "3 新失败"
+    finally:
+        gui_i18n.LANG = "en"
+    assert gui_i18n.t("n_new", n=3) == "3 new"

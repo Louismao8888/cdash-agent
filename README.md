@@ -44,6 +44,7 @@ export OPENROUTER_API_KEY=sk-or-v1-...      # 不要写进代码或提交到仓�
 - **提问**：模型工作时，每次工具调用都实时显示成一行（转圈 → ✓），点开能看到结构化的结果卡片：diff 按文件折叠并高亮，PR 卡片显示信号标签，incident 显示比较表。“读代码”开关等同于 `/code`。
 - **回答**：模型用 `final_answer` 工具交回答案，GUI 把它显示成结论卡片（摘要、置信度、提议的原因、需要人来决定的事、证据链接、确认按钮），下面是 Markdown 正文。模型如果直接回文字，就只显示正文；正文里超过 8 行的代码块默认折叠，CDash / GitHub 链接显示成带图标的标签，Markdown 经过 sanitize。
 - 不做 token 流式：回答一次性显示，等待时看到的是工具调用的进度。
+- **语言**：界面默认英文，右上角的“中文 / EN”按钮切换，选择保存在 `.nicegui/`（已 gitignore）。界面字符串都在 `gui_i18n.py`。模型的回答不翻译，它用提问的语言回答。对话记录保存在服务端，所以切换语言或刷新页面都不会丢。
 
 实现方式：`Agent.ask(on_event=...)` 发出 `events.py` 里的事件（`ToolStart`、`ToolResult`、`Notice`、`Answer`）。工具可以把给 GUI 的结构化数据放进 `state["display"]`（模型只看到文本），没有专门卡片的工具会显示成可折叠的原始文本，所以新加工具不需要先改 GUI。
 
@@ -91,7 +92,7 @@ export OPENROUTER_API_KEY=sk-or-v1-...      # 不要写进代码或提交到仓�
 | `store.py` | SQLite 持久状态：事件、调查缓存、笔记、会话、决定、待批准操作、用量、HTTP 缓存 |
 | `llm.py` | 按角色路由模型、预算上限、缓存、无状态 JSON 调用 |
 | `events.py` | `Agent.ask` 发出的事件，以及 `final_answer` 的字段 |
-| `gui.py`、`gui_render.py` | NiceGUI 界面；各种卡片和 Markdown 兜底渲染 |
+| `gui.py`、`gui_render.py`、`gui_i18n.py` | NiceGUI 界面；各种卡片和 Markdown 兜底渲染；中英文界面字符串 |
 | `memory.py` | 会话压缩、持久记忆摘要、会话结束时的总结 |
 | `tools.py` / `tools_triage.py` | 单日工具 / 分诊工具（`@tool`，带权限等级 read / fetch / memory / write） |
 | `agent.py` | 工具调用循环、写操作审批门、命令行和 REPL |

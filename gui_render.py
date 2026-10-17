@@ -14,6 +14,7 @@ from typing import Any, Protocol
 from nicegui import ui
 
 from events import Answer, Notice, ToolResult, ToolStart
+from gui_i18n import t as tr
 from repos import REPO_SPECS
 
 CDASH = "https://my.cdash.org"
@@ -27,11 +28,11 @@ TOOL_ICONS = {
     "get_test": "science", "search_outputs": "manage_search", "slow_tests": "speed", "test_history": "history",
     "compare_with_date": "compare_arrows", "cdash_graphql": "api",
 }
-STATUS_STYLE = {   # incident status -> (icon, color, label)
-    "open": ("error", "red", "open"),
-    "needs-human": ("help", "orange", "需人工确认"),
-    "explained": ("check_circle", "green", "已解释"),
-    "dismissed": ("do_not_disturb_on", "grey", "已忽略"),
+STATUS_STYLE = {   # incident status -> (icon, color); the label is gui_i18n "st_<status>"
+    "open": ("error", "red"),
+    "needs-human": ("help", "orange"),
+    "explained": ("check_circle", "green"),
+    "dismissed": ("do_not_disturb_on", "grey"),
 }
 CONFIDENCE_STYLE = {"high": ("verified", "green"), "medium": ("rule", "orange"), "low": ("help_outline", "red")}
 
@@ -145,7 +146,7 @@ def markdown(md: str) -> None:
             ui.markdown(decorate_links(text), extras=["tables", "fenced-code-blocks", "cuddled-lists", "code-friendly"]) \
                 .classes("w-full answer-md")
         elif len(text.splitlines()) > LONG_CODE_LINES:
-            with ui.expansion(f"代码{' · ' + lang if lang else ''} · {len(text.splitlines())} 行",
+            with ui.expansion(tr("code_block", lang=" · " + lang if lang else "", n=len(text.splitlines())),
                               icon="code").classes("w-full code-exp"):
                 ui.code(text, language=lang or None).classes("w-full")
         else:
@@ -155,7 +156,9 @@ def markdown(md: str) -> None:
 # ---- small pieces ----------------------------------------------------------------------------------------------
 
 def status_badge(status: str | None) -> None:
-    icon, color, label = STATUS_STYLE.get(status or "open", ("circle", "grey", status or "?"))
+    status = status or "open"
+    icon, color = STATUS_STYLE.get(status, ("circle", "grey"))
+    label = tr(f"st_{status}") if status in STATUS_STYLE else status
     with ui.row().classes("items-center gap-1 no-wrap"):
         ui.icon(icon, color=color).classes("text-base")
         ui.label(label).classes(f"text-xs text-{color}-8")
@@ -207,11 +210,11 @@ class ToolStep:
             if r.error:
                 ui.icon("error", color="red").classes("text-lg")
             elif r.repeated:
-                ui.icon("replay", color="grey").classes("text-lg").tooltip("重复调用，未再执行")
+                ui.icon("replay", color="grey").classes("text-lg").tooltip(tr("repeated"))
             else:
                 ui.icon("check_circle", color="green").classes("text-lg")
         if r.repeated:
-            self.exp.props(f'caption="重复调用，未再执行"')
+            self.exp.props(f'caption="{tr("repeated")}"')
         with self.body:
             render_display(r.display, r.text, self.actions)
 
@@ -235,10 +238,10 @@ def render_display(display: dict | None, text: str, actions: Actions) -> None:
             raw_text(text)
             return
     except Exception as exc:  # a renderer bug must not hide the result
-        ui.label(f"(无法渲染 {kind}: {type(exc).__name__}: {exc})").classes("text-red text-xs")
+        ui.label(tr("render_failed", kind=kind, err=f"{type(exc).__name__}: {exc}")).classes("text-red text-xs")
         raw_text(text)
         return
-    with ui.expansion("模型看到的原始文本", icon="notes").classes("w-full text-grey-7").props("dense"):
+    with ui.expansion(tr("raw_text"), icon="notes").classes("w-full text-grey-7").props("dense"):
         raw_text(text)
 
 
@@ -253,13 +256,13 @@ def incidents_view(d: dict, actions: Actions) -> None:
         c = d["counts"]
         with ui.row().classes("gap-2 items-center"):
             ui.label(f"{d.get('day')}:").classes("font-medium")
-            chip(f"{c.get('failed', 0)} failed", "close", "red-1", "red-9")
-            chip(f"{c.get('new', 0)} 新失败", "new_releases", "orange-1", "orange-9")
-            chip(f"{c.get('persistent', 0)} 持续失败", "repeat", "grey-3")
-            chip(f"{c.get('fixed', 0)} 修复", "healing", "green-1", "green-9")
+            chip(tr("n_failed", n=c.get("failed", 0)), "close", "red-1", "red-9")
+            chip(tr("n_new", n=c.get("new", 0)), "new_releases", "orange-1", "orange-9")
+            chip(tr("n_persistent", n=c.get("persistent", 0)), "repeat", "grey-3")
+            chip(tr("n_fixed", n=c.get("fixed", 0)), "healing", "green-1", "green-9")
     items = d.get("items") or []
     if not items:
-        ui.label("没有 incident。").classes("text-grey-7")
+        ui.label(tr("no_incidents")).classes("text-grey-7")
         return
     for it in items:
         with ui.row().classes("w-full items-center no-wrap gap-3 incident-row cursor-pointer") \
@@ -270,9 +273,9 @@ def incidents_view(d: dict, actions: Actions) -> None:
             ui.label(f"{it.get('n_tests')} tests · {it.get('build')} @ {it.get('site')}").classes("text-sm text-grey-8 ellipsis")
             ui.space()
             if it.get("code_changed") is False:
-                ui.icon("cloud_off", color="grey").tooltip("没有代码变化")
+                ui.icon("cloud_off", color="grey").tooltip(tr("no_code_change"))
     if d.get("more"):
-        ui.label(f"…还有 {d['more']} 个").classes("text-xs text-grey-7")
+        ui.label(tr("n_more", n=d["more"])).classes("text-xs text-grey-7")
 
 
 def incident_view(inc: dict, actions: Actions) -> None:
@@ -288,17 +291,19 @@ def incident_view(inc: dict, actions: Actions) -> None:
             if name in r:
                 changed = r[name].get("from") != r[name].get("to")
                 ui.label(f"{name} {short(r[name].get('from'))} → {short(r[name].get('to'))}"
-                         + ("" if changed else " (未变)"))
+                         + ("" if changed else tr("unchanged")))
     if inc.get("conclusion"):
         with ui.row().classes("items-start gap-1 no-wrap"):
             ui.icon("lightbulb", color="amber")
-            ui.label(f"目前的结论：{inc['conclusion']}").classes("text-sm")
+            ui.label(tr("conclusion_so_far", c=inc["conclusion"])).classes("text-sm")
     with ui.row().classes("gap-2"):
-        ui.button("调查代码", icon="travel_explore", on_click=lambda: actions.investigate(iid)).props("flat dense")
-        ui.button("问 agent 原因", icon="psychology",
-                  on_click=lambda: actions.ask(f"Incident {iid} 是什么原因造成的？", code=True)).props("flat dense")
-        ui.button("确认原因", icon="check", on_click=lambda: actions.resolve(iid)).props("flat dense color=green")
-        ui.button("忽略", icon="do_not_disturb_on", on_click=lambda: actions.dismiss(iid)).props("flat dense color=grey")
+        ui.button(tr("btn_investigate"), icon="travel_explore", on_click=lambda: actions.investigate(iid)) \
+            .props("flat dense")
+        ui.button(tr("btn_ask_why"), icon="psychology",
+                  on_click=lambda: actions.ask(tr("ask_why_q", id=iid), code=True)).props("flat dense")
+        ui.button(tr("btn_resolve"), icon="check", on_click=lambda: actions.resolve(iid)).props("flat dense color=green")
+        ui.button(tr("btn_dismiss"), icon="do_not_disturb_on", on_click=lambda: actions.dismiss(iid)) \
+            .props("flat dense color=grey")
     for t in (inc.get("transitions") or [])[:30]:
         transition_view(t)
 
@@ -309,12 +314,12 @@ def transition_view(t: dict) -> None:
     with ui.expansion(test, caption=f"{site} / {build}", icon="science").classes("w-full").props("dense"):
         with ui.row().classes("gap-4 text-xs"):
             with ui.column().classes("gap-0"):
-                ui.label(f"上次通过 {lp['day']}").classes("text-green-8 font-medium")
+                ui.label(tr("last_pass", day=lp["day"])).classes("text-green-8 font-medium")
                 link(f"🧪 test {lp['test_id']}", f"{CDASH}/tests/{lp['test_id']}")
                 ui.label(f"albany {short(lp.get('albany'))} · trilinos {short(lp.get('trilinos'))}").classes("font-mono")
             ui.icon("arrow_forward", color="grey")
             with ui.column().classes("gap-0"):
-                ui.label(f"首次失败 {ff['day']}").classes("text-red-8 font-medium")
+                ui.label(tr("first_fail", day=ff["day"])).classes("text-red-8 font-medium")
                 link(f"🧪 test {ff['test_id']}", f"{CDASH}/tests/{ff['test_id']}")
                 ui.label(f"albany {short(ff.get('albany'))} · trilinos {short(ff.get('trilinos'))}").classes("font-mono")
         prev = {str(k): v for k, v in (t.get("previous_values") or {}).items()}
@@ -328,23 +333,23 @@ def transition_view(t: dict) -> None:
                          "abs": f"{c.get('abs_excess', 0):.3g}× tol", "rel": f"{c.get('rel_excess', 0):.3g}× tol",
                          "last": (p or {}).get("text") or "-"})
         if rows:
-            cols = [{"name": k, "label": lbl, "field": k, "align": "left"} for k, lbl in
-                    [("label", "比较"), ("computed", "计算值"), ("expected", "期望值"), ("abs", "abs 超出"),
-                     ("rel", "rel 超出"), ("last", "上次通过值")]]
+            cols = [{"name": k, "label": tr(f"col_{c}"), "field": k, "align": "left"} for k, c in
+                    [("label", "cmp"), ("computed", "computed"), ("expected", "expected"), ("abs", "abs"),
+                     ("rel", "rel"), ("last", "last")]]
             ui.table(columns=cols, rows=rows).props("dense flat").classes("w-full text-xs")
         if t.get("kind") != "numerical" and ff.get("evidence"):
             raw_text(str(ff["evidence"]))
         st = t.get("stability") or {}
         if st.get("statuses"):
-            ui.label(f"之后几天：{', '.join(st['statuses'])}" + (f"；{st['inference']}" if st.get("inference") else "")) \
+            ui.label(tr("later_days", s=", ".join(st["statuses"]) + (f"; {st['inference']}" if st.get("inference") else ""))) \
                 .classes("text-xs text-grey-8")
 
 
 def investigation_view(ev: dict, judgements: list[dict], actions: Actions) -> None:
     with ui.row().classes("items-center gap-2"):
         ui.icon("travel_explore", color="primary")
-        ui.label(f"调查 {ev['incident']}").classes("font-medium")
-        chip("打开 incident", "open_in_new", on_click=lambda: actions.open_incident(ev["incident"]))
+        ui.label(tr("card_investigate", id=ev["incident"])).classes("font-medium")
+        chip(tr("open_incident"), "open_in_new", on_click=lambda: actions.open_incident(ev["incident"]))
     with ui.column().classes("gap-1 w-full"):
         for s in ev.get("summary") or []:
             warn = "WARNING" in s or "cannot" in s
@@ -355,19 +360,19 @@ def investigation_view(ev: dict, judgements: list[dict], actions: Actions) -> No
         r = (ev.get("code") or {}).get(name) or {}
         if r.get("status") != "changed":
             continue
-        ui.label(f"{name} {short(r.get('from'))}..{short(r.get('to'))} · {r.get('n_commits')} commits · "
-                 f"按信号排序的 PR").classes("text-sm font-medium mt-2")
+        ui.label(tr("ranked_prs", repo=name, range=f"{short(r.get('from'))}..{short(r.get('to'))}",
+                    n=r.get("n_commits"))).classes("text-sm font-medium mt-2")
         for u in r.get("units", [])[:8]:
             pr_unit_card(name, r.get("slug"), u)
     config = ev.get("config") or []
     if config:
-        ui.label("改动的代码是否作用于这些测试？").classes("text-sm font-medium mt-2")
+        ui.label(tr("applies_q")).classes("text-sm font-medium mt-2")
         rows = [{"param": c["param"], "how": c["how"],
                  "values": c["values"] if isinstance(c["values"], str) else
                  "; ".join(f"{k}: {v}" for k, v in c["values"].items())} for c in config]
-        ui.table(columns=[{"name": "param", "label": "参数", "field": "param", "align": "left"},
-                          {"name": "how", "label": "新代码如何使用", "field": "how", "align": "left"},
-                          {"name": "values", "label": "失败测试里的值", "field": "values", "align": "left"}],
+        ui.table(columns=[{"name": "param", "label": tr("col_param"), "field": "param", "align": "left"},
+                          {"name": "how", "label": tr("col_how"), "field": "how", "align": "left"},
+                          {"name": "values", "label": tr("col_values"), "field": "values", "align": "left"}],
                  rows=rows).props("dense flat wrap-cells").classes("w-full text-xs")
     if judgements:
         judgements_view(judgements)
@@ -377,57 +382,57 @@ def pr_unit_card(repo: str, slug: str | None, u: dict) -> None:
     s = u.get("signals") or {}
     with ui.card().classes("w-full p-2 gap-1").props("flat bordered"):
         with ui.row().classes("items-center gap-2 no-wrap w-full"):
-            ui.badge(str(u.get("score")), color="primary").tooltip("启发式信号分，不是概率")
+            ui.badge(str(u.get("score")), color="primary").tooltip(tr("score_tip"))
             if u.get("pr"):
                 link(f"🔀 {repo}#{u['pr']}", u.get("url") or (f"https://github.com/{slug}/pull/{u['pr']}" if slug else None))
             else:
-                ui.label("无 PR").classes("text-grey-7")
+                ui.label(tr("no_pr")).classes("text-grey-7")
             ui.label(u.get("title") or "").classes("text-sm ellipsis")
         with ui.row().classes("gap-1"):
             if s.get("changes_test_values"):
-                chip(f"改了 {len(s['changes_test_values'])} 个文件的 Test Value", "tune", "purple-1", "purple-9")
+                chip(tr("sig_test_values", n=len(s["changes_test_values"])), "tune", "purple-1", "purple-9")
             m = s.get("matches_build_errors") or {}
             if m.get("files") or m.get("identifiers"):
-                chip("和编译错误匹配", "build", "red-1", "red-9")
+                chip(tr("sig_build_errors"), "build", "red-1", "red-9")
             if s.get("area_files"):
-                chip(f"{s['area_files']} 个文件在测试的代码区", "my_location", "orange-1", "orange-9")
+                chip(tr("sig_area", n=s["area_files"]), "my_location", "orange-1", "orange-9")
             if s.get("packages"):
                 chip("packages " + ", ".join(s["packages"][:4]), "inventory_2")
             if "enabled" in s:
-                chip("Albany 启用：" + (", ".join(s["enabled"]) or "无"), "power" if s["enabled"] else "power_off")
-            chip(f"{s.get('source_files', 0)}/{s.get('n_files', 0)} 源文件", "description")
+                chip(tr("sig_enabled", p=", ".join(s["enabled"]) or tr("none")), "power" if s["enabled"] else "power_off")
+            chip(tr("sig_source", a=s.get("source_files", 0), b=s.get("n_files", 0)), "description")
             for k in (s.get("keywords") or [])[:5]:
                 chip(k, "label", "blue-1", "blue-9")
         if u.get("body"):
-            with ui.expansion("PR 描述", icon="subject").classes("w-full").props("dense"):
+            with ui.expansion(tr("pr_description"), icon="subject").classes("w-full").props("dense"):
                 ui.markdown(u["body"]).classes("text-sm")
         files = u.get("files") or []
         if files:
-            with ui.expansion(f"改动文件 ({u.get('n_files', len(files))})", icon="folder").classes("w-full").props("dense"):
+            with ui.expansion(tr("changed_files", n=u.get("n_files", len(files))), icon="folder").classes("w-full").props("dense"):
                 for st, p in files:
                     ui.label(f"{st} {p}").classes("font-mono text-xs")
         dx = u.get("diff_excerpt") or {}
         if dx.get("text"):
-            with ui.expansion(f"代码 diff 摘录 · {len(dx.get('files', []))} 个文件 · {dx.get('range')}",
+            with ui.expansion(tr("diff_excerpt", n=len(dx.get("files", [])), range=dx.get("range")),
                               icon="difference").classes("w-full code-exp").props("dense"):
                 ui.code(dx["text"], language="diff").classes("w-full")
 
 
 def judgements_view(judgements: list[dict]) -> None:
-    with ui.expansion(f"便宜模型给嫌疑 PR 的打分 ({len(judgements)})", icon="smart_toy").classes("w-full") \
+    with ui.expansion(tr("judgements", n=len(judgements)), icon="smart_toy").classes("w-full") \
             .props("dense"):
-        ui.label("子调用模型的判断，需要对照证据核实").classes("text-xs text-grey-7")
+        ui.label(tr("judgements_note")).classes("text-xs text-grey-7")
         for j in judgements:
             jd = j.get("judgement") or {}
             with ui.row().classes("items-start gap-2 no-wrap"):
                 ui.label(f"{j['repo']}#{j['pr']}").classes("font-mono text-xs")
                 if "error" in jd:
-                    ui.label(f"失败：{jd['error']}").classes("text-xs text-red")
+                    ui.label(tr("judge_failed", e=jd["error"])).classes("text-xs text-red")
                     continue
                 rel = str(jd.get("relevance"))
                 chip(f"relevance {rel}", None, {"high": "red-1", "medium": "orange-1"}.get(rel, "grey-3"))
                 if jd.get("intended_numerical_change"):
-                    chip("有意的数值改动", "tune", "purple-1", "purple-9")
+                    chip(tr("intended_change"), "tune", "purple-1", "purple-9")
                 ui.label(jd.get("mechanism") or "").classes("text-xs")
 
 
@@ -459,7 +464,7 @@ def diff_view(d: dict) -> None:
                 .classes("w-full code-exp").props("dense"):
             ui.code(chunk, language="diff").classes("w-full")
     if len(files) > 40:
-        ui.label(f"…还有 {len(files) - 40} 个文件").classes("text-xs text-grey-7")
+        ui.label(tr("n_more_files", n=len(files) - 40)).classes("text-xs text-grey-7")
 
 
 def pr_view(d: dict) -> None:
@@ -474,10 +479,10 @@ def pr_view(d: dict) -> None:
         for lb in pr.get("labels") or []:
             chip(lb, "label", "blue-1", "blue-9")
     if pr.get("body"):
-        with ui.expansion("描述", icon="subject").classes("w-full").props("dense"):
+        with ui.expansion(tr("description"), icon="subject").classes("w-full").props("dense"):
             ui.markdown(pr["body"][:6000]).classes("text-sm")
     if pr.get("files"):
-        with ui.expansion(f"文件 ({len(pr['files'])})", icon="folder").classes("w-full").props("dense"):
+        with ui.expansion(tr("files_n", n=len(pr["files"])), icon="folder").classes("w-full").props("dense"):
             for f in pr["files"][:200]:
                 ui.label(f"{f['status']:8} +{f['additions']}/-{f['deletions']} {f['path']}").classes("font-mono text-xs")
 
@@ -485,11 +490,11 @@ def pr_view(d: dict) -> None:
 def proposal_view(d: dict, actions: Actions) -> None:
     with ui.row().classes("items-center gap-2"):
         ui.icon("pending_actions", color="orange")
-        ui.label(f"待批准的操作 #{d['id']} ({d['tool']})，尚未执行").classes("font-medium")
+        ui.label(tr("proposal_title", id=d["id"], tool=d["tool"])).classes("font-medium")
     raw_text(d.get("preview") or "")
     with ui.row():
-        ui.button("批准", icon="check", on_click=lambda: actions.approve(d["id"])).props("dense color=green")
-        ui.button("拒绝", icon="close", on_click=lambda: actions.reject(d["id"])).props("dense flat color=red")
+        ui.button(tr("approve"), icon="check", on_click=lambda: actions.approve(d["id"])).props("dense color=green")
+        ui.button(tr("reject"), icon="close", on_click=lambda: actions.reject(d["id"])).props("dense flat color=red")
 
 
 # ---- the answer ------------------------------------------------------------------------------------------------
@@ -507,33 +512,33 @@ def answer_view(a: Answer, actions: Actions) -> None:
         with ui.card().classes("w-full conclusion-card gap-2").props("flat bordered"):
             with ui.row().classes("items-center gap-2 no-wrap w-full"):
                 ui.icon(icon, color=color).classes("text-2xl")
-                ui.label(f.summary or "结论").classes("text-base font-medium")
+                ui.label(f.summary or tr("conclusion")).classes("text-base font-medium")
                 ui.space()
                 if f.confidence:
-                    chip(f"置信度 {({'high': '高', 'medium': '中', 'low': '低'})[f.confidence]}", None, f"{color}-1",
+                    chip(tr("confidence", c=tr(f"conf_{f.confidence}")), None, f"{color}-1",
                          f"{color}-9")
             if f.cause:
                 with ui.row().classes("items-start gap-1 no-wrap"):
                     ui.icon("psychology", color="grey").classes("mt-0.5")
-                    ui.markdown(decorate_links(f"**提议的原因：** {f.cause}")).classes("text-sm")
+                    ui.markdown(decorate_links(tr("proposed_cause", c=f.cause))).classes("text-sm")
             if f.human_decision:
                 with ui.row().classes("items-start gap-1 no-wrap human-box w-full p-2"):
                     ui.icon("gavel", color="orange").classes("mt-0.5")
-                    ui.markdown(decorate_links(f"**需要人来决定：** {f.human_decision}")).classes("text-sm")
+                    ui.markdown(decorate_links(tr("human_decides", c=f.human_decision))).classes("text-sm")
             if f.evidence:
                 with ui.row().classes("gap-1 items-center"):
-                    ui.label("证据").classes("text-xs text-grey-7")
+                    ui.label(tr("evidence")).classes("text-xs text-grey-7")
                     for ref in f.evidence[:20]:
                         label, url, iid = evidence_link(ref)
                         chip(label, None, url=url, on_click=(lambda _, i=iid: actions.open_incident(i)) if iid else None)
             if f.incident_id:
                 with ui.row().classes("gap-2"):
                     iid = f.incident_id
-                    ui.button("确认这个原因", icon="check",
+                    ui.button(tr("btn_confirm_this"), icon="check",
                               on_click=lambda: actions.resolve(iid, f.cause or "")).props("dense color=green")
-                    ui.button("查看 incident", icon="open_in_new",
+                    ui.button(tr("btn_view_incident"), icon="open_in_new",
                               on_click=lambda: actions.open_incident(iid)).props("dense flat")
-                    ui.button("忽略", icon="do_not_disturb_on",
+                    ui.button(tr("btn_dismiss"), icon="do_not_disturb_on",
                               on_click=lambda: actions.dismiss(iid)).props("dense flat color=grey")
     markdown(a.text)
     if a.recorded:
@@ -544,12 +549,12 @@ def answer_view(a: Answer, actions: Actions) -> None:
         if a.code_reads:
             with ui.row().classes("gap-1 items-center"):
                 ui.icon("code", color="green")
-                ui.label("读过的代码").classes("text-xs text-grey-7")
+                ui.label(tr("code_read")).classes("text-xs text-grey-7")
                 for r in a.code_reads:
                     chip(r.strip(), "difference", "green-1", "green-9")
         else:
             with ui.row().classes("items-center gap-1 no-wrap human-box w-full p-2"):
                 ui.icon("warning", color="orange")
-                ui.label("模型没有读任何代码 diff：原因只是根据 PR 描述推断的。").classes("text-sm")
+                ui.label(tr("no_code_read")).classes("text-sm")
     if a.judgements:
         judgements_view(a.judgements)
