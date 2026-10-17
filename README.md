@@ -13,6 +13,7 @@ export OPENROUTER_API_KEY=sk-or-v1-...      # 不要写进代码或提交到仓�
 - `GITHUB_TOKEN`：放在环境变量或项目根目录的 `.env`（已 gitignore）里，格式 `GITHUB_TOKEN=github_pat_...`。只需要读公开仓库的权限，API 限额从 60 次/小时提到 5000 次/小时。没有 token 也能用，PR 归属会退回本地匹配。
 - **不调用任何模型的分诊报告**：`.venv/bin/python agent.py --triage --date 2026-10-07`（加 `--judge` 会用便宜的子调用模型给嫌疑 PR 打分）。
 - 单次提问：`.venv/bin/python agent.py --date 2026-10-07 -q "10-07 新坏了哪些测试？是哪个改动导致的？"`（加 `--code` 等同于 `/code`）
+- **GUI**：`.venv/bin/python gui.py --date 2026-10-07`，然后打开 http://127.0.0.1:8080（默认只监听本机；`--port`、`--offline` 等参数和 REPL 相同）。详见下面的 [GUI](#gui)。
 - 离线：`--offline` 只用本地缓存，不访问 CDash / GitHub，也不会覆盖缓存。
 - 测试：`.venv/bin/pip install -r requirements-dev.txt && .venv/bin/pytest -q tests`（离线，用 `tests/fixtures` 里裁剪过的真实数据；需要 git 仓库的测试在没有 `data/repos` 时自动跳过）。
 
@@ -34,6 +35,17 @@ export OPENROUTER_API_KEY=sk-or-v1-...      # 不要写进代码或提交到仓�
 | `/usage`、`/profile` * | 按角色统计的 token 和费用 / 当前用的模型 |
 | `/date D`、`/refresh` | 切换日期（对话保留）/ 重新抓取当天数据 |
 | `/reset`、`/quota`、`/quit` | 清空对话 / 免费额度 / 退出 |
+
+## GUI
+
+`gui.py`（NiceGUI）和 REPL 用同一个 `Agent`，所有浏览器标签页共享一个对话。
+
+- **左侧栏**（不调用模型）：当天新失败、按状态筛选的 incident 列表、待批准的操作。点开一个 incident 会显示每个测试的计算值/期望值/超出容差倍数、commit 对，并提供“调查代码”“问 agent 原因”“确认原因”“忽略”按钮。
+- **提问**：模型工作时，每次工具调用都实时显示成一行（转圈 → ✓），点开能看到结构化的结果卡片：diff 按文件折叠并高亮，PR 卡片显示信号标签，incident 显示比较表。“读代码”开关等同于 `/code`。
+- **回答**：模型用 `final_answer` 工具交回答案，GUI 把它显示成结论卡片（摘要、置信度、提议的原因、需要人来决定的事、证据链接、确认按钮），下面是 Markdown 正文。模型如果直接回文字，就只显示正文；正文里超过 8 行的代码块默认折叠，CDash / GitHub 链接显示成带图标的标签，Markdown 经过 sanitize。
+- 不做 token 流式：回答一次性显示，等待时看到的是工具调用的进度。
+
+实现方式：`Agent.ask(on_event=...)` 发出 `events.py` 里的事件（`ToolStart`、`ToolResult`、`Notice`、`Answer`）。工具可以把给 GUI 的结构化数据放进 `state["display"]`（模型只看到文本），没有专门卡片的工具会显示成可折叠的原始文本，所以新加工具不需要先改 GUI。
 
 ## 模型分工与费用
 
@@ -78,6 +90,8 @@ export OPENROUTER_API_KEY=sk-or-v1-...      # 不要写进代码或提交到仓�
 | `investigate.py` | 一个事件的证据包：每个仓库的 PR 单元、文件、信号和排序；可选的子调用打分 |
 | `store.py` | SQLite 持久状态：事件、调查缓存、笔记、会话、决定、待批准操作、用量、HTTP 缓存 |
 | `llm.py` | 按角色路由模型、预算上限、缓存、无状态 JSON 调用 |
+| `events.py` | `Agent.ask` 发出的事件，以及 `final_answer` 的字段 |
+| `gui.py`、`gui_render.py` | NiceGUI 界面；各种卡片和 Markdown 兜底渲染 |
 | `memory.py` | 会话压缩、持久记忆摘要、会话结束时的总结 |
 | `tools.py` / `tools_triage.py` | 单日工具 / 分诊工具（`@tool`，带权限等级 read / fetch / memory / write） |
 | `agent.py` | 工具调用循环、写操作审批门、命令行和 REPL |

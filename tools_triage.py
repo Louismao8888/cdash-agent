@@ -3,12 +3,16 @@
 They use the multi-day DayStore (state["ds"]), the persistent Store (state["store"]), the local
 repositories (state["repos"]) and ali-perf-data logs (state["perf"]). The deterministic work happens here;
 the model reads compact results and does the reasoning.
+
+A tool may also put structured data for a GUI card in state["display"] ({"kind": ...}); the agent loop passes it
+on as events.ToolResult.display. The model only ever sees the returned text.
 """
 
 from __future__ import annotations
 
 import re
 from datetime import date
+from typing import Literal
 
 import investigate as inv
 import regress
@@ -17,6 +21,7 @@ from daydata import clip
 from repos import REPO_SPECS, GitError
 from tools import Tool, tool
 
+ANSWER_DELIVERED = "Answer delivered."
 REPO_NAMES = ", ".join(n for n in REPO_SPECS if n != "ali-perf-data")
 
 
@@ -64,6 +69,9 @@ def make_triage_tools(state: dict) -> list[Tool]:
             incidents = [i for i in incidents if site.lower() in i["site"].lower()]
         if kind:
             incidents = [i for i in incidents if i["kind"] == kind]
+        state["display"] = {"kind": "incidents", "day": s.day, "counts": s.counts,
+                            "items": [_incident_row(store.incident(i["id"]) or i) for i in incidents[:limit]],
+                            "more": max(0, len(incidents) - limit)}
         return clip(regress.render_scan(s, incidents, limit))
 
     @tool
@@ -77,6 +85,7 @@ def make_triage_tools(state: dict) -> list[Tool]:
         rows = store.incidents(status, limit)
         if not rows:
             return f"No incidents with status {status}. Run new_failures for a day first."
+        state["display"] = {"kind": "incidents", "status": status, "items": [_incident_row(r) for r in rows]}
         lines = ["id | day | status | tests | kind | site | build | conclusion"]
         for r in rows:
             lines.append(f"{r['id']} | {r['first_day']} | {r['status']} | {r['n_tests']} | {r['kind']} | {r['site']} | "
@@ -96,6 +105,7 @@ def make_triage_tools(state: dict) -> list[Tool]:
         inc = incident(incident_id)
         if inc is None:
             return f"No incident {incident_id}. Use new_failures(day) to find incidents."
+        state["display"] = {"kind": "incident", "incident": inc}
         return clip(regress.render_incident(inc, max_tests))
 
     @tool
@@ -135,8 +145,10 @@ def make_triage_tools(state: dict) -> list[Tool]:
         if pt.get("from") and pt.get("to") and pt["from"] != pt["to"]:
             state.setdefault("ranges", {})["ali-perf-tests"] = (pt["from"], pt["to"])
         text = inv.render(ev)
+        state["display"] = display = {"kind": "investigation", "evidence": ev, "judgements": []}
         if judge and state.get("router") is not None:
             js = inv.judge(ev, state["repos"], state["router"])
+            display["judgements"] = js
             state.setdefault("judgements", []).extend(js)   # shown to the user under the answer (agent.py)
             text += "\n\nSub-call judgements (cheap model, verify against the evidence above):\n" + "\n".join(
                 f"- {j['repo']} PR #{j['pr']} {j['title']}: {j['judgement']}" for j in js)
@@ -194,6 +206,7 @@ def make_triage_tools(state: dict) -> list[Tool]:
             return f"GitHub error: {exc}"
         if not pr:
             return f"No PR #{number} in {REPO_SPECS[repo].slug}."
+        state["display"] = {"kind": "pr", "repo": repo, "pr": pr}
         files = "\n".join(f"  {f['status']:8} +{f['additions']}/-{f['deletions']} {f['path']}" for f in pr["files"][:60])
         return clip(f"PR #{pr['number']} {pr['title']} ({pr['state']}, merged {pr['merged_at']}, by {pr['author']}, "
                     f"{pr['base']} <- {pr['head']})\n{pr['url']}\nlabels: {', '.join(pr['labels']) or '-'}\n"
@@ -244,7 +257,10 @@ def make_triage_tools(state: dict) -> list[Tool]:
         if not text:
             return "Empty diff (nothing changed for this path)."
         limit = min(max_chars, 11000)
-        stat = "\n".join(f"{s} {p}" for s, p in r.changed_files(b, h) if not path or p.startswith(path))[:1500]
+        files = [(st, p) for st, p in r.changed_files(b, h) if not path or p.startswith(path)]
+        state["display"] = {"kind": "diff", "repo": repo, "slug": r.spec.slug, "base": b, "head": h, "path": path,
+                            "note": note.strip("()\n"), "files": files, "diff": text[:400000]}
+        stat = "\n".join(f"{s} {p}" for s, p in files)[:1500]
         body = text if len(text) <= limit else text[:limit] + f"\n... [{len(text) - limit} more chars; narrow with path]"
         return f"diff {b[:11]}..{h[:11]} in {r.spec.slug}\n{note}{stat}\n\n{body}"
 
@@ -291,23 +307,36 @@ def make_triage_tools(state: dict) -> list[Tool]:
         return clip("\n".join(lines))
 
     @tool(level="memory")
-    def record_conclusion(incident_id: str, status: str, conclusion: str) -> str:
-        """Store your proposed conclusion about an incident so later sessions and the user see it. This only writes
-        the agent's own notes; it changes nothing in any repository. Only the user can mark an incident explained or
-        dismissed (REPL /resolve, /dismiss). Still give the full analysis in your answer.
+    def final_answer(answer: str, summary: str | None = None, cause: str | None = None,
+                     confidence: Literal["high", "medium", "low"] | None = None, incident_id: str | None = None,
+                     evidence: list[str] | None = None, human_decision: str | None = None) -> str:
+        """Deliver your final answer to the user. Call it exactly once, at the end of every question, instead of
+        replying with plain text; the user's interface shows the fields as a conclusion card. With incident_id and
+        cause, the cause is also stored as the incident's proposed conclusion (status needs-human) so later sessions
+        see it; only the user can mark an incident explained or dismissed. This changes nothing in any repository.
 
         Args:
-            incident_id: Incident id.
-            status: "needs-human" (your proposed cause, waiting for a human decision) or "open".
-            conclusion: One to three sentences with the proposed cause and its evidence (commit/PR ids).
+            answer: The full answer in Markdown, in the user's language: the analysis, which evidence is fact and
+                which is interpretation, the files and lines you read. Quote at most a few lines of code.
+            summary: One-sentence headline of the answer.
+            cause: Proposed root cause in one to three sentences with commit/PR ids (questions about an incident).
+            confidence: "high", "medium" or "low" confidence in the cause.
+            incident_id: The incident the cause is about, e.g. "I261007-151b58"; stores the cause for it.
+            evidence: References you relied on, e.g. "incident:I261007-151b58", "pr:albany#1222",
+                "test:520334455", "build:12345678", "file:albany:src/landIce/evaluators/LandIce_w_Resid_Def.hpp".
+            human_decision: What a human must decide or check, e.g. whether to update reference values.
         """
-        if status not in ("needs-human", "open"):
-            return ('status must be "needs-human" or "open". Only the user can mark an incident "explained" or '
-                    '"dismissed" (REPL /resolve or /dismiss).')
-        if incident(incident_id) is None:
-            return f"No incident {incident_id}."
-        store.set_incident_status(incident_id, status, conclusion, by="agent", version=inv.evidence_version())
-        return f"Recorded {status} for {incident_id} (proposed conclusion; the user confirms with /resolve)."
+        if not (incident_id and cause):
+            return ANSWER_DELIVERED
+        inc = incident(incident_id)
+        if inc is None:
+            return f"{ANSWER_DELIVERED} No incident {incident_id}, so the proposed cause was not stored."
+        if inc.get("status") in ("explained", "dismissed"):
+            return (f"{ANSWER_DELIVERED} {incident_id} is already {inc['status']} by the user; the proposed cause was "
+                    "not stored.")
+        store.set_incident_status(incident_id, "needs-human", cause, by="agent", version=inv.evidence_version())
+        return (f"{ANSWER_DELIVERED} Stored the proposed cause for {incident_id} (needs-human; the user confirms "
+                "with /resolve).")
 
     @tool(level="memory")
     def remember(note: str, ref: str | None = None) -> str:
@@ -336,4 +365,10 @@ def make_triage_tools(state: dict) -> list[Tool]:
                          f"{n['text']}" for n in notes)
 
     return [new_failures, list_incidents, get_incident, get_transition, investigate, commit_range, pr_details,
-            show_diff, test_definition, record_conclusion, remember, recall]
+            show_diff, test_definition, final_answer, remember, recall]
+
+
+def _incident_row(r: dict) -> dict:
+    """The fields of an incident a list view needs (from a stored row or a freshly grouped incident)."""
+    return {k: r.get(k) for k in ("id", "status", "n_tests", "kind", "site", "build", "title", "conclusion",
+                                  "code_changed")} | {"day": r.get("first_day") or r.get("day")}

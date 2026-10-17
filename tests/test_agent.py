@@ -4,6 +4,7 @@ from datetime import date
 import pytest
 
 from agent import Agent
+from events import Answer, Notice, ToolResult, ToolStart
 from llm import PROFILES, BudgetExceeded, ModelRouter, _with_cache_control
 from memory import SessionMemory, estimate_tokens
 from tools import tool
@@ -247,13 +248,54 @@ def _blake_incident(ds, store):
 
 
 
-def test_agent_cannot_mark_incident_explained(ds, store, repos, fake_llm):
+def test_final_answer_ends_the_question_and_stores_the_cause(ds, store, repos, fake_llm):
+    iid = _blake_incident(ds, store)
+    fa = {"answer": "PR #1222 changed the residual.", "summary": "Albany PR #1222", "cause": "albany#1222",
+          "confidence": "medium", "incident_id": iid, "evidence": ["pr:albany#1222"]}
+    agent = make_agent(ds, store, repos, fake_llm([("tools", [("final_answer", fa)])]))
+    events = []
+    out = agent.ask("why?", on_event=events.append)
+    ans = events[-1]
+    assert isinstance(ans, Answer) and ans.final.confidence == "medium" and ans.text == fa["answer"]
+    assert "Stored the proposed cause" in ans.recorded and "[proposed cause, confidence medium]" in out
+    assert store.incident(iid)["status"] == "needs-human" and store.incident(iid)["conclusion"] == "albany#1222"
+    assert agent.messages[-1] == {"role": "assistant", "content": fa["answer"]}   # history: call, result, text
+    assert agent.messages[-2]["role"] == "tool" and agent.messages[-2]["content"].startswith("Answer delivered")
+    assert not any(isinstance(e, ToolStart) for e in events)                     # not shown as a tool step
+
+
+def test_final_answer_never_overrides_the_user(ds, store, repos, fake_llm):
     agent = make_agent(ds, store, repos, fake_llm([]))
     iid = _blake_incident(ds, store)
-    out = agent.tools["record_conclusion"].fn(incident_id=iid, status="explained", conclusion="x")
-    assert "Only the user" in out and store.incident(iid)["status"] == "open"
-    agent.tools["record_conclusion"].fn(incident_id=iid, status="needs-human", conclusion="PR #1222")
-    assert store.incident(iid)["status"] == "needs-human"
+    agent.resolve(iid, "user's cause")
+    out = agent.tools["final_answer"].fn(answer="a", cause="model's cause", incident_id=iid)
+    assert "already explained" in out and store.incident(iid)["conclusion"] == "user's cause"
+    with pytest.raises(Exception):
+        agent.tools["final_answer"].parse('{"answer": "a", "confidence": "certain"}')
+
+
+def test_code_mode_rejects_final_answer_without_diff(ds, store, repos, fake_llm):
+    client = fake_llm([("tools", [("final_answer", {"answer": "PR #1222"})]), ("text", "b"), ("text", "c")])
+    agent = make_agent(ds, store, repos, client)
+    events = []
+    out = agent.ask("why?", require_code=True, on_event=events.append)
+    rejected = next(m for m in agent.messages if m["role"] == "tool")
+    assert rejected["content"].startswith("Not delivered") and "did not read any code diff" in out
+    assert client.calls[1]["tool_choice"] == {"type": "function", "function": {"name": "show_diff"}}
+    assert any(isinstance(e, Notice) and e.level == "warning" for e in events)
+
+
+def test_tool_events_carry_display_data(ds, store, repos, fake_llm):
+    client = fake_llm([("tools", [("new_failures", {"day": "2026-10-07"}), ("bogus_tool", {})]), ("text", "x")])
+    events = []
+    make_agent(ds, store, repos, client).ask("what broke?", on_event=events.append)
+    starts = [e for e in events if isinstance(e, ToolStart)]
+    results = {e.name: e for e in events if isinstance(e, ToolResult)}
+    assert [e.name for e in starts] == ["new_failures", "bogus_tool"] and starts[0].args == {"day": "2026-10-07"}
+    disp = results["new_failures"].display
+    assert disp["kind"] == "incidents" and disp["items"][0]["id"].startswith("I261007-")
+    assert results["bogus_tool"].error and results["bogus_tool"].display is None
+    assert isinstance(events[-1], Answer) and events[-1].final is None and events[-1].text == "x"
 
 
 def test_judgements_are_shown_under_the_answer(ds, store, repos, fake_llm):

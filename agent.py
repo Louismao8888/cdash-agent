@@ -42,6 +42,7 @@ import requests
 
 import investigate as inv
 import regress
+from events import Answer, FinalAnswer, Notice, ToolResult, ToolStart
 from history import DayStore
 from llm import OPENROUTER_BASE_URL, PROFILES, BudgetExceeded, ModelRouter
 from memory import SessionMemory
@@ -49,7 +50,7 @@ from perfdata import PerfData
 from repos import Repos
 from store import Store
 from tools import Tool, make_tools
-from tools_triage import make_triage_tools
+from tools_triage import ANSWER_DELIVERED, make_triage_tools
 
 MAX_STEPS = 12  # tool-call rounds per question; the last round forces a text answer
 
@@ -88,8 +89,9 @@ only when you want one commit. Use response names exactly as printed (e.g. "Resp
 5. Reason explicitly: if no code changed, it is environment/infrastructure; if values are identical on later \
 days while one repository kept changing, that repository is ruled out; a PR that intentionally changes \
 equations and updates other tests' reference values suggests an intended numerical change.
-6. record_conclusion(id, "needs-human", conclusion) to store your proposed cause; only the user can confirm it.
-Always write the full analysis in your answer as well.
+6. Finish with final_answer: the full analysis goes in `answer`; for an incident also give `cause`, `confidence` \
+and `incident_id` (this stores your proposed cause as needs-human; only the user can confirm it), and \
+`human_decision` for what a human must decide.
 Never claim a test should be "reblessed" (reference values updated) as a fact: present the evidence and \
 recommend it for human review. A small difference can still be a real bug. You cannot run code.
 
@@ -99,7 +101,8 @@ General:
 - Link tests/builds/PRs: https://my.cdash.org/tests/<id>, https://my.cdash.org/builds/<id>, PR urls.
 - If the data cannot answer the question, say so and say what data would be needed.
 - Use remember() only for facts that will matter in later sessions.
-- Reply in the same language as the user. Keep answers concise; use small tables when listing.
+- Finish every question by calling final_answer once (not with a plain-text reply). Its `answer` is Markdown, in the same language as the user;
+keep it concise, use small tables when listing, and quote at most a few lines of code (the user can expand the diffs you read).
 """
 
 CODE_MODE = """
@@ -108,10 +111,10 @@ answer you must call show_diff at least once on the most relevant source file of
 excerpt in investigate's result names candidate files). Quote or paraphrase the specific changed lines you rely
 on, with file names. Do not answer from PR descriptions alone.
 """
-ANSWER_NUDGE = ("[code mode] Your reply is not a complete answer. Write the full analysis for the user now (do not "
-                "call tools): the proposed cause, the specific files and changed lines you read and what they change, "
+ANSWER_NUDGE = ("[code mode] Your reply is not a complete answer. Write the full analysis for the user now (call no "
+                "other tools): the proposed cause, the specific files and changed lines you read and what they change, "
                 "which evidence is fact (commits, values, test inputs) and what is your interpretation, and what a "
-                "human must decide. Recording a conclusion does not replace the answer.")
+                "human must decide. Put all of it in final_answer's `answer` field.")
 CODE_NUDGE = ("[code mode] You have not read any code diff yet. Call show_diff now on the most relevant source file "
               "of the top suspect (repo, commit and path from the investigate result), then answer.")
 # Tools whose output is derived evidence: their results in the history expire when the evidence version changes.
@@ -170,25 +173,29 @@ class Agent:
             args.pop("limit", None)  # same query with a different page size is still a repeat
         return json.dumps(args, sort_keys=True, default=str)
 
-    def _run_tool(self, name: str, arguments: str) -> str:
+    def _run_tool(self, name: str, arguments: str) -> tuple[str, dict | None, bool]:
+        """(text for the model, structured display data for a GUI or None, whether it failed)."""
         tool = self.tools.get(name)
         if tool is None:
-            return f"Error: unknown tool {name!r}. Available: {', '.join(self.tools)}"
+            return f"Error: unknown tool {name!r}. Available: {', '.join(self.tools)}", None, True
         try:
             args = tool.parse(arguments)
         except Exception as exc:
-            return f"Error: invalid arguments for {name}: {exc}"
+            return f"Error: invalid arguments for {name}: {exc}", None, True
         if tool.level == "write":
             # The model can only propose changes outside the agent; a human runs /approve N.
             preview = tool.preview(**args) if tool.preview else json.dumps(args, indent=1)
             n = self.store.propose(name, args, preview, self.router.session_id)
             return (f"Proposed action #{n} ({name}) is waiting for human approval and has NOT been executed. "
-                    f"Tell the user what it would do; they can run /approve {n} or /reject {n}.")
+                    f"Tell the user what it would do; they can run /approve {n} or /reject {n}.",
+                    {"kind": "proposal", "id": n, "tool": name, "preview": preview}, False)
+        self.state.pop("display", None)  # tools put structured results here (see tools_triage)
         try:
-            return tool.fn(**args)
+            text = tool.fn(**args)
         except Exception as exc:  # report to the model so it can correct the call
             print(f"  \033[2m[tool {name} raised {type(exc).__name__}: {exc}]\033[0m", file=sys.stderr)
-            return f"Error: {type(exc).__name__}: {exc}"
+            return f"Error: {type(exc).__name__}: {exc}", None, True
+        return text, self.state.pop("display", None), text.startswith(("Error", "git error", "GitHub error"))
 
     def approve(self, action_id: int) -> str:
         a = self.store.action(action_id)
@@ -226,16 +233,21 @@ class Agent:
                     and not m["content"].startswith(("[superseded", "[expired"))):
                 self.messages[i] = {**m, "content": f"[superseded: a newer result of this {name} call is further below]"}
 
-    def ask(self, question: str, on_tool_call=None, require_code: bool = False) -> str:
+    def ask(self, question: str, require_code: bool = False, on_event=None) -> str:
+        """Answer one question. `on_event` receives events.ToolStart / ToolResult / Notice while the agent works and
+        an events.Answer at the end; the return value is the answer as plain text."""
         start = len(self.messages)
+        emit = on_event or (lambda e: None)
         try:
-            return self._ask(question, on_tool_call, require_code)
+            answer = self._ask(question, emit, require_code)
         except BaseException:
             # Drop the partial turn (e.g. tool_calls without results) so the next question starts clean.
             del self.messages[start:]
             raise
+        emit(answer)
+        return answer.as_text()
 
-    def _ask(self, question: str, on_tool_call=None, require_code: bool = False) -> str:
+    def _ask(self, question: str, emit, require_code: bool) -> Answer:
         self._expire_stale()
         self.messages = self.memory.compact(self.messages)
         self.messages.append({"role": "user", "content": question})
@@ -261,60 +273,109 @@ class Agent:
                 res.message.pop("tool_calls", None)
                 res.tool_calls = []
             self.messages.append(res.message)
-            if not res.tool_calls:
+
+            final, final_msg = None, None   # the model's final_answer call, and its tool message (filled below)
+            for tc in res.tool_calls:
+                fn = tc["function"]
+                name, arguments = fn["name"], fn.get("arguments")
+                if name == "final_answer" and final is None:
+                    try:
+                        final = FinalAnswer.model_validate(self.tools[name].parse(arguments))
+                    except Exception as exc:
+                        self.messages.append({"role": "tool", "tool_call_id": tc["id"],
+                                              "content": f"Error: invalid arguments for final_answer: {exc}"})
+                    else:
+                        final_msg = {"role": "tool", "tool_call_id": tc["id"], "content": ""}
+                        self.messages.append(final_msg)
+                    continue
+                emit(ToolStart(call_id=tc["id"], name=name, args=_args_dict(arguments)))
+                key = (name, self._call_key(name, arguments))
+                display, error, repeated = None, False, key in seen_calls
+                if repeated:
+                    # Small models sometimes repeat the same call forever; nudge them to answer instead.
+                    result = ("You already made this exact call; its result is earlier in the conversation. "
+                              "Do not repeat it. Use a different query or answer the user now.")
+                else:
+                    seen_calls.add(key)
+                    result, display, error = self._run_tool(name, arguments or "{}")
+                    if name == "show_diff" and result.startswith("diff "):
+                        code_reads.append(result.splitlines()[0][len("diff "):] + _path_of(arguments))
+                emit(ToolResult(call_id=tc["id"], name=name, text=result, display=display, repeated=repeated,
+                                error=error))
+                self._supersede(name, key[1])
+                self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result,
+                                      "_meta": {"name": name, "key": key[1], "version": self.version}})
+            if res.tool_calls and final is None:
+                continue
+
+            if final is not None:
+                text = final.answer.strip()
+            else:
                 text = (res.text or "").strip()
                 if "<tool_call>" in text:
                     # Some models write a tool call as plain text when tools are disabled; don't show that.
                     text = text.split("<tool_call>")[0].strip() or (
                         "(The model kept requesting tools instead of answering. Try a narrower question, "
                         "or another profile.)")
-                if require_code and not code_reads and not final_round and nudges < 2:
-                    # Code mode: an answer without reading code is not accepted; ask again, forcing show_diff once.
-                    nudges += 1
-                    force_diff = nudges == 1
-                    self.messages.append({"role": "user", "content": CODE_NUDGE})
-                    continue
-                if require_code and code_reads and not final_round and not answer_nudged and \
-                        not _complete_answer(text, code_reads):
-                    # Code mode: the answer must explain what was read, not just acknowledge a recorded conclusion.
-                    answer_nudged = True
-                    self.messages.append({"role": "user", "content": ANSWER_NUDGE})
-                    continue
-                if res.finish_reason == "length":
-                    text += "\n\n(Answer cut off at max_tokens.)"
-                elif res.finish_reason == "content_filter":
-                    text = text or "(The model declined to answer this request.)"
-                if require_code:
-                    text += ("\n\n[code mode] Code read for this answer: " + "; ".join(code_reads) if code_reads else
-                             "\n\n[code mode] WARNING: the model did not read any code diff; treat the cause as "
-                             "inferred from PR descriptions only.")
-                if self.state.get("judgements"):
-                    text += "\n\n[sub-call judgements, cheap model, verify against the evidence]\n" + "\n".join(
-                        f"- {j['repo']} PR #{j['pr']} {j.get('title') or ''}: "
-                        + (f"relevance {j['judgement'].get('relevance')}, intended numerical change "
-                           f"{j['judgement'].get('intended_numerical_change')}; {j['judgement'].get('mechanism', '')}"
-                           if "error" not in j["judgement"] else f"failed ({j['judgement']['error']})")
-                        for j in self.state["judgements"])
-                return text or "(no text in response)"
-            for tc in res.tool_calls:
-                fn = tc["function"]
-                if on_tool_call:
-                    on_tool_call(fn["name"], fn.get("arguments"))
-                key = (fn["name"], self._call_key(fn["name"], fn.get("arguments")))
-                if key in seen_calls:
-                    # Small models sometimes repeat the same call forever; nudge them to answer instead.
-                    result = ("You already made this exact call; its result is earlier in the conversation. "
-                              "Do not repeat it. Use a different query or answer the user now.")
+            nudge = None
+            if require_code and not code_reads and not final_round and nudges < 2:
+                # Code mode: an answer without reading code is not accepted; ask again, forcing show_diff once.
+                nudges += 1
+                force_diff = nudges == 1
+                nudge = CODE_NUDGE
+                emit(Notice(text="Code mode: the answer was not accepted because no code diff was read; asking again.",
+                            level="warning"))
+            elif require_code and code_reads and not final_round and not answer_nudged and \
+                    not _complete_answer(text, code_reads):
+                # Code mode: the answer must explain what was read, not just acknowledge a recorded conclusion.
+                answer_nudged = True
+                nudge = ANSWER_NUDGE
+                emit(Notice(text="Code mode: the answer was incomplete; asking for the full analysis.",
+                            level="warning"))
+            if nudge:
+                if final_msg is not None:
+                    final_msg["content"] = "Not delivered to the user. " + nudge
                 else:
-                    seen_calls.add(key)
-                    result = self._run_tool(fn["name"], fn.get("arguments") or "{}")
-                    if fn["name"] == "show_diff" and result.startswith("diff "):
-                        code_reads.append(result.splitlines()[0][len("diff "):]
-                                          + _path_of(fn.get("arguments")))
-                self._supersede(fn["name"], key[1])
-                self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result,
-                                      "_meta": {"name": fn["name"], "key": key[1], "version": self.version}})
-        return f"(Stopped after {MAX_STEPS} tool-call rounds without a final answer.)"
+                    self.messages.append({"role": "user", "content": nudge})
+                continue
+
+            recorded = None
+            if final is not None:
+                # Stores the proposed cause when the answer is about an incident (see tools_triage.final_answer).
+                final_msg["content"] = recorded = self.tools["final_answer"].fn(**final.model_dump())
+                self.messages.append({"role": "assistant", "content": text})
+                if recorded == ANSWER_DELIVERED:
+                    recorded = None
+            if res.finish_reason == "length":
+                text += "\n\n(Answer cut off at max_tokens.)"
+            elif res.finish_reason == "content_filter":
+                text = text or "(The model declined to answer this request.)"
+            return Answer(text=text or "(no text in response)", final=final, recorded=recorded,
+                          code_mode=require_code, code_reads=code_reads,
+                          judgements=list(self.state.get("judgements") or []))
+        return Answer(text=f"(Stopped after {MAX_STEPS} tool-call rounds without a final answer.)",
+                      code_mode=require_code, code_reads=code_reads)
+
+    def resolve(self, incident_id: str, text: str = "") -> str:
+        """The user confirms the cause (default: the agent's proposed conclusion)."""
+        inc = self.store.incident(incident_id)
+        conclusion = text or (inc or {}).get("conclusion") or "confirmed by user"
+        ok = self.store.set_incident_status(incident_id, "explained", conclusion, by="user", reason=text,
+                                            version=self.version)
+        return f"Marked {incident_id} explained: {conclusion}" if ok else f"No incident {incident_id}."
+
+    def dismiss(self, incident_id: str, reason: str = "") -> str:
+        ok = self.store.set_incident_status(incident_id, "dismissed", reason or "dismissed by user", by="user",
+                                            reason=reason)
+        return f"Dismissed {incident_id}." if ok else f"No incident {incident_id}."
+
+
+def _args_dict(arguments: str | None) -> dict:
+    try:
+        args = json.loads(arguments or "{}")
+    except json.JSONDecodeError:
+        return {"_raw": arguments}
+    return args if isinstance(args, dict) else {"_raw": arguments}
 
 
 def _complete_answer(text: str, code_reads: list[str]) -> bool:
@@ -364,6 +425,33 @@ def free_quota(api_key: str) -> str:
     return f"free-model requests today: {q.get('used', '?')}/{q.get('limit', '?')} used, {q.get('remaining', '?')} left (resets 00:00 UTC)"
 
 
+def describe_error(exc: BaseException, api_key: str | None) -> str:
+    """A one-paragraph explanation of a failed question, for the REPL and the GUI."""
+    if isinstance(exc, BudgetExceeded):
+        return f"Budget limit: {exc}"
+    if isinstance(exc, openai.AuthenticationError):
+        return "OpenRouter rejected the API key (401). Check OPENROUTER_API_KEY."
+    if isinstance(exc, openai.PermissionDeniedError):
+        return f"OpenRouter refused the request (403): {exc.message}"
+    if isinstance(exc, openai.RateLimitError):
+        return (f"Rate limited (429): {exc.message}\n"
+                "Free models allow 20 requests/min and 50/day without credits; the upstream provider may also "
+                f"be busy. Wait and retry, or pick another profile. {free_quota(api_key) if api_key else ''}")
+    if isinstance(exc, openai.APIConnectionError):
+        return f"Could not reach OpenRouter: {exc}"
+    if isinstance(exc, openai.APIStatusError):
+        hint = ""
+        if exc.status_code == 402:
+            hint = " (paid model or negative balance; use --profile free)"
+        elif exc.status_code == 404 and "data policy" in str(exc.message).lower():
+            hint = (" (enable the free-model data policy options at https://openrouter.ai/settings/privacy, "
+                    "or choose another model)")
+        elif exc.status_code == 400 and "context" in str(exc.message).lower():
+            hint = " (conversation too long: /reset)"
+        return f"OpenRouter error {exc.status_code}{hint}: {exc.message}"
+    return f"Error: {type(exc).__name__}: {exc}"
+
+
 def triage_report(ds: DayStore, d: date, store: Store, repos: Repos, perf: PerfData | None, lookback: int,
                   investigate_all: bool = True, router: ModelRouter | None = None) -> str:
     """Deterministic daily report: new failures, incidents and their code evidence (+ optional LLM judgement)."""
@@ -384,8 +472,8 @@ def triage_report(ds: DayStore, d: date, store: Store, repos: Repos, perf: PerfD
     return "\n".join(out)
 
 
-def main(argv=None) -> int:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def add_common_args(p: argparse.ArgumentParser) -> None:
+    """Options shared by the REPL (agent.py) and the GUI (gui.py)."""
     p.add_argument("--date", default="yesterday", help="YYYY-MM-DD, 'today' or 'yesterday' (default)")
     p.add_argument("--profile", default=os.environ.get("AGENT_PROFILE", "free"), choices=sorted(PROFILES),
                    help="models per role: free (default, no credits), paid (Sonnet 5.5 + Haiku 4.5), opus")
@@ -397,6 +485,22 @@ def main(argv=None) -> int:
     p.add_argument("--daily-budget", type=float, default=None, help="USD cap per UTC day for paid models (default 5)")
     p.add_argument("--lookback", type=int, default=7, help="days to search back for the last result (default 7)")
     p.add_argument("--offline", action="store_true", help="never touch the network; use cached data only")
+
+
+def make_router(args, store: Store, session_id: int | None) -> ModelRouter:
+    overrides = {}
+    if args.model or args.effort:
+        base = PROFILES[args.profile]["orchestrator"]
+        overrides["orchestrator"] = replace(base, id=args.model or base.id, effort=args.effort or base.effort,
+                                            free=(args.model or base.id).endswith(":free"),
+                                            fallbacks=base.fallbacks if not args.model else [])
+    return ModelRouter(args.profile, store=store, session_id=session_id, session_budget=args.session_budget,
+                       daily_budget=args.daily_budget, overrides=overrides)
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    add_common_args(p)
     p.add_argument("--triage", action="store_true", help="print the deterministic triage report for --date and exit")
     p.add_argument("--judge", action="store_true", help="with --triage: also rate top PRs with the sub-call model")
     p.add_argument("-q", "--question", help="ask one question and exit")
@@ -420,14 +524,7 @@ def main(argv=None) -> int:
               "(or run --triage, which needs no LLM)")
         return 1
     session_id = store.start_session(args.profile) if needs_llm else None
-    overrides = {}
-    if args.model or args.effort:
-        base = PROFILES[args.profile]["orchestrator"]
-        overrides["orchestrator"] = replace(base, id=args.model or base.id, effort=args.effort or base.effort,
-                                            free=(args.model or base.id).endswith(":free"),
-                                            fallbacks=base.fallbacks if not args.model else [])
-    router = ModelRouter(args.profile, store=store, session_id=session_id, session_budget=args.session_budget,
-                         daily_budget=args.daily_budget, overrides=overrides)
+    router = make_router(args, store, session_id)
 
     if args.triage:
         print(triage_report(ds, current, store, repos, perf, args.lookback, router=router if args.judge else None))
@@ -437,43 +534,21 @@ def main(argv=None) -> int:
 
     agent = Agent(ds, current, router, store, repos, perf, lookback=args.lookback)
 
-    def show_tool(name: str, arguments: str) -> None:
-        try:
-            shown = ", ".join(f"{k}={v!r}" for k, v in json.loads(arguments or "{}").items())
-        except json.JSONDecodeError:
-            shown = arguments
-        print(f"  \033[2m-> {name}({shown})\033[0m", flush=True)
+    def show_event(e) -> None:
+        if isinstance(e, ToolStart):
+            shown = ", ".join(f"{k}={v!r}" for k, v in e.args.items())
+            print(f"  \033[2m-> {e.name}({shown})\033[0m", flush=True)
+        elif isinstance(e, Notice):
+            print(f"  \033[2m[{e.text}]\033[0m", flush=True)
 
     def answer(q: str, require_code: bool = False) -> None:
         before = router.snapshot_totals()
         try:
-            print("\n" + agent.ask(q, on_tool_call=show_tool, require_code=require_code) + "\n")
-        except BudgetExceeded as exc:
-            print(f"Budget limit: {exc}")
+            print("\n" + agent.ask(q, require_code=require_code, on_event=show_event) + "\n")
         except KeyboardInterrupt:
             print("\n(interrupted; this question was discarded)")
-        except openai.AuthenticationError:
-            print("OpenRouter rejected the API key (401). Check OPENROUTER_API_KEY.")
-        except openai.PermissionDeniedError as exc:
-            print(f"OpenRouter refused the request (403): {exc.message}")
-        except openai.RateLimitError as exc:
-            print(f"Rate limited (429): {exc.message}\n"
-                  "Free models allow 20 requests/min and 50/day without credits; the upstream provider may also "
-                  f"be busy. Wait and retry, or pick another profile. {free_quota(api_key)}")
-        except openai.APIConnectionError as exc:
-            print(f"Could not reach OpenRouter: {exc}")
-        except openai.APIStatusError as exc:
-            hint = ""
-            if exc.status_code == 402:
-                hint = " (paid model or negative balance; use --profile free)"
-            elif exc.status_code == 404 and "data policy" in str(exc.message).lower():
-                hint = (" (enable the free-model data policy options at https://openrouter.ai/settings/privacy, "
-                        "or choose another model)")
-            elif exc.status_code == 400 and "context" in str(exc.message).lower():
-                hint = " (conversation too long: /reset)"
-            print(f"OpenRouter error {exc.status_code}{hint}: {exc.message}")
         except Exception as exc:  # keep the REPL alive on unexpected errors
-            print(f"Error: {type(exc).__name__}: {exc}")
+            print(describe_error(exc, api_key))
         print(f"\033[2m[{router.last_model or router.spec('orchestrator').id} | {router.usage_line(before)}]\033[0m")
 
     def finish() -> int:
@@ -527,15 +602,10 @@ def main(argv=None) -> int:
                 print(agent.tools["investigate"].fn(incident_id=rest))
             elif cmd == "/resolve":
                 iid, _, text = rest.partition(" ")
-                inc = store.incident(iid)
-                conclusion = text or (inc or {}).get("conclusion") or "confirmed by user"
-                ok = store.set_incident_status(iid, "explained", conclusion, by="user", reason=text,
-                                               version=agent.version)
-                print(f"Marked {iid} explained: {conclusion}" if ok else f"No incident {iid}.")
+                print(agent.resolve(iid, text))
             elif cmd == "/dismiss":
                 iid, _, reason = rest.partition(" ")
-                ok = store.set_incident_status(iid, "dismissed", reason or "dismissed by user", by="user", reason=reason)
-                print(f"Dismissed {iid}." if ok else f"No incident {iid}.")
+                print(agent.dismiss(iid, reason))
             elif cmd == "/remember":
                 print(f"Saved note #{store.add_note(rest, 'user', None, author='user')}." if rest else "Usage: /remember TEXT")
             elif cmd == "/notes":
