@@ -22,7 +22,7 @@ from datetime import date
 import testdefs
 from history import DayStore, Run
 from regress import range_key
-from repos import Commit, GitError, Repos
+from repos import Commit, GitError, Repos, same_commit
 
 INVESTIGATE_VERSION = 4   # bump when the evidence format/logic changes: invalidates cached investigations
 
@@ -124,6 +124,10 @@ def _range_evidence(repos: Repos, name: str, base: str | None, head: str | None,
     ev: dict = {"repo": name, "slug": repo.spec.slug, "from": base, "to": head}
     if not base or not head:
         ev["status"] = "unknown: commit id missing for one of the runs"
+        return ev
+    if same_commit(base, head):
+        # No need to resolve (or fetch) the commits to know nothing changed.
+        ev["status"] = "unchanged"
         return ev
     try:
         repo.ensure()

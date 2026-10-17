@@ -32,7 +32,9 @@ import argparse
 import json
 from dataclasses import replace
 import os
+import re
 import sys
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -52,6 +54,7 @@ from tools import Tool, make_tools
 from tools_triage import make_triage_tools
 
 MAX_STEPS = 12  # tool-call rounds per question; the last round forces a text answer
+QUESTION_DEADLINE_S = float(os.environ.get("AGENT_QUESTION_DEADLINE_S", "150"))  # wall clock, then answer now
 
 INSTRUCTIONS = """\
 You are a test-triage assistant for the Albany / Albany Land Ice (ALI) nightly testing on CDash \
@@ -114,10 +117,15 @@ ANSWER_NUDGE = ("[code mode] Your reply is not a complete answer. Write the full
                 "human must decide. Recording a conclusion does not replace the answer.")
 CODE_NUDGE = ("[code mode] You have not read any code diff yet. Call show_diff now on the most relevant source file "
               "of the top suspect (repo, commit and path from the investigate result), then answer.")
+# Used when no investigated range with code changes exists in this question: reading a diff is not forced, so a
+# question that has nothing to do with a code change still gets answered.
+CODE_SOFT_NUDGE = ("[code mode] You have not read any code diff. If the question is about why something changed or "
+                   "broke, call investigate on the incident and then show_diff before answering. If the question does "
+                   "not involve a code change, do not read code: answer the question itself directly now.")
 # Tools whose output is derived evidence: their results in the history expire when the evidence version changes.
 EVIDENCE_TOOLS = {"new_failures", "get_incident", "get_transition", "investigate", "test_definition", "list_incidents"}
 
-FINAL_ROUND_PROMPT = ("Tool budget for this question is used up. Do not call any tools and do not write "
+FINAL_ROUND_PROMPT = ("Tool or time budget for this question is used up. Do not call any tools and do not write "
                       "<tool_call> markup. Write the final answer now from the tool results above, and say "
                       "briefly what you could not check.")
 
@@ -241,10 +249,14 @@ class Agent:
         self.messages.append({"role": "user", "content": question})
         seen_calls: set[tuple[str, str]] = set()
         code_reads: list[str] = []      # successful show_diff calls in this question
+        read_files: list[str] = []      # files those diffs covered
         nudges, force_diff, answer_nudged = 0, False, False
         self.state["judgements"] = []
+        self.state["code_ranges_found"] = False   # set by investigate when it finds a range with code changes
+        deadline = time.monotonic() + QUESTION_DEADLINE_S
         for step in range(MAX_STEPS):
-            final_round = step == MAX_STEPS - 1
+            # Past the deadline the next round is the last one: no more tools, answer from what is there.
+            final_round = step == MAX_STEPS - 1 or time.monotonic() >= deadline
             sys_msg = self.system_message()
             if require_code:
                 sys_msg = {**sys_msg, "content": sys_msg["content"] + CODE_MODE}
@@ -268,14 +280,16 @@ class Agent:
                     text = text.split("<tool_call>")[0].strip() or (
                         "(The model kept requesting tools instead of answering. Try a narrower question, "
                         "or another profile.)")
-                if require_code and not code_reads and not final_round and nudges < 2:
-                    # Code mode: an answer without reading code is not accepted; ask again, forcing show_diff once.
+                code_relevant = bool(self.state.get("code_ranges_found"))
+                if require_code and not code_reads and not final_round and nudges < (2 if code_relevant else 1):
+                    # Code mode: an answer without reading code is not accepted when an investigated range has code
+                    # changes; ask again, forcing show_diff once. Otherwise remind once, without forcing.
                     nudges += 1
-                    force_diff = nudges == 1
-                    self.messages.append({"role": "user", "content": CODE_NUDGE})
+                    force_diff = code_relevant and nudges == 1
+                    self.messages.append({"role": "user", "content": CODE_NUDGE if code_relevant else CODE_SOFT_NUDGE})
                     continue
                 if require_code and code_reads and not final_round and not answer_nudged and \
-                        not _complete_answer(text, code_reads):
+                        not _complete_answer(text, read_files):
                     # Code mode: the answer must explain what was read, not just acknowledge a recorded conclusion.
                     answer_nudged = True
                     self.messages.append({"role": "user", "content": ANSWER_NUDGE})
@@ -285,9 +299,14 @@ class Agent:
                 elif res.finish_reason == "content_filter":
                     text = text or "(The model declined to answer this request.)"
                 if require_code:
-                    text += ("\n\n[code mode] Code read for this answer: " + "; ".join(code_reads) if code_reads else
-                             "\n\n[code mode] WARNING: the model did not read any code diff; treat the cause as "
-                             "inferred from PR descriptions only.")
+                    if code_reads:
+                        text += "\n\n[code mode] Code read for this answer: " + "; ".join(code_reads)
+                    elif self.state.get("code_ranges_found"):
+                        text += ("\n\n[code mode] WARNING: the model did not read any code diff; treat the cause as "
+                                 "inferred from PR descriptions only.")
+                    else:
+                        text += ("\n\n[code mode] No code diff read: no investigated range with code changes was "
+                                 "involved in this question.")
                 if self.state.get("judgements"):
                     text += "\n\n[sub-call judgements, cheap model, verify against the evidence]\n" + "\n".join(
                         f"- {j['repo']} PR #{j['pr']} {j.get('title') or ''}: "
@@ -309,26 +328,50 @@ class Agent:
                     seen_calls.add(key)
                     result = self._run_tool(fn["name"], fn.get("arguments") or "{}")
                     if fn["name"] == "show_diff" and result.startswith("diff "):
-                        code_reads.append(result.splitlines()[0][len("diff "):]
-                                          + _path_of(fn.get("arguments")))
+                        label, files = _diff_read(fn.get("arguments"), result)
+                        code_reads.append(result.splitlines()[0][len("diff "):] + label)
+                        read_files += files
                 self._supersede(fn["name"], key[1])
                 self.messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result,
                                       "_meta": {"name": fn["name"], "key": key[1], "version": self.version}})
         return f"(Stopped after {MAX_STEPS} tool-call rounds without a final answer.)"
 
 
-def _complete_answer(text: str, code_reads: list[str]) -> bool:
-    """A code-mode answer must be substantial and name at least one of the files it read."""
-    files = {r.rsplit("/", 1)[-1].strip() for r in code_reads if "/" in r}
-    return len(text) >= 600 and (not files or any(f.split(".")[0] in text for f in files))
+CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff00-\uffef]")
 
 
-def _path_of(arguments: str | None) -> str:
+def _answer_length(text: str) -> int:
+    """Length in Latin-text characters: one CJK character carries about as much as three Latin ones."""
+    cjk = len(CJK_RE.findall(text))
+    return len(text) + 2 * cjk
+
+
+def _complete_answer(text: str, read_files: list[str]) -> bool:
+    """A code-mode answer must be substantial and name at least one of the files it read (by file name, with or
+    without extension)."""
+    names = {f.rsplit("/", 1)[-1].strip() for f in read_files if f.strip()}
+    stems = {n.split(".")[0] for n in names if n.split(".")[0]}
+    return _answer_length(text) >= 600 and (not stems or any(st in text for st in stems))
+
+
+def _diff_read(arguments: str | None, result: str) -> tuple[str, list[str]]:
+    """Label for a successful show_diff call and the files its diff covered (from the stat lines of the result)."""
     try:
-        path = json.loads(arguments or "{}").get("path")
+        args = json.loads(arguments or "{}")
+        path, base = args.get("path"), args.get("base")
     except (json.JSONDecodeError, AttributeError):
-        path = None
-    return f" {path}" if path else " (whole commit)"
+        path = base = None
+    lines = result.splitlines()[1:]
+    files = [ln.split(" ", 1)[1] for ln in lines[:200] if re.match(r"^[ACDMRTUX] \S", ln)]
+    if path:
+        return f" {path}", files or [path]
+    if base:
+        label = " (range, all files)"
+    elif "base defaulted to the start of the investigated incident range" in result:
+        label = " (whole investigated range, all files)"
+    else:
+        label = " (whole commit)"
+    return label, files
 
 
 def parse_date(s: str) -> date:

@@ -284,9 +284,29 @@ class DayData:
 
     # ---- live CDash queries -----------------------------------------------------
 
+    def resolve_build_name(self, name: str) -> tuple[str | None, str]:
+        """Full CDash build name for a full or short name (list_builds/find_tests show the short one, CDash's
+        history query needs the full one). Returns (name, "") or (None, message listing the known names)."""
+        fulls = sorted({b["name"] for b in self.builds})
+        if name in fulls:
+            return name, ""
+        want = name.strip().lower()
+        hits = sorted({f for f in fulls if short_build_name(f).lower() == want or f.lower() == want})
+        if len(hits) == 1:
+            return hits[0], ""
+        known = "; ".join(f"{short_build_name(f)} = {f}" for f in fulls)
+        if hits:
+            return None, (f"Build name '{name}' is ambiguous on {self.date}: " + "; ".join(hits)
+                          + ". Pass one of these full names.")
+        return None, f"No build named '{name}' on {self.date}. Builds on this day (short = full): {known}"
+
     def test_history(self, test_name: str, build_name: str, days: int = 30) -> str:
         from snapshot import parse_header
 
+        full, err = self.resolve_build_name(build_name)
+        if full is None:
+            return clip(err)
+        build_name = full
         end = datetime.fromisoformat(self.snap["window_end"])
         start = end - timedelta(days=days)
         nodes = self.client.get_test_history(self.snap["project_id"], build_name, test_name,
@@ -304,7 +324,7 @@ class DayData:
                          "albany@": h.get("albany_commit"), "trilinos@": h.get("trilinos_commit")})
         if not rows:
             return (f"No history for test '{test_name}' in build '{build_name}' over {days} days. "
-                    "Build name must match exactly (use the full name from list_builds).")
+                    "Check the exact test name with find_tests.")
         rows.sort(key=lambda r: r["start"])
         passed = [r["time_s"] for r in rows if r["status"] == "PASSED" and r["time_s"] is not None]
         stats = ""

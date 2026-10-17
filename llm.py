@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -60,6 +61,13 @@ class BudgetExceeded(RuntimeError):
     pass
 
 
+class EmptyResponse(RuntimeError):
+    """The provider answered without any choices (OpenRouter does this when an upstream model fails)."""
+
+
+LLM_TIMEOUT_S = float(os.environ.get("AGENT_LLM_TIMEOUT_S", "60"))
+
+
 @dataclass
 class ChatResult:
     text: str | None
@@ -76,7 +84,9 @@ class LLMClient:
     def __init__(self, api_key: str | None = None, base_url: str = OPENROUTER_BASE_URL):
         from openai import OpenAI
 
-        self.client = OpenAI(api_key=api_key or os.environ.get("OPENROUTER_API_KEY"), base_url=base_url)
+        # The SDK default (600 s, 2 retries) lets one stuck free-model request hang for ~30 minutes.
+        self.client = OpenAI(api_key=api_key or os.environ.get("OPENROUTER_API_KEY"), base_url=base_url,
+                             timeout=LLM_TIMEOUT_S, max_retries=1)
 
     def chat(self, model: str, messages: list[dict], tools: list[dict] | None = None, tool_choice: str | None = None,
              max_tokens: int = 16000, extra_body: dict | None = None, response_format: dict | None = None) -> ChatResult:
@@ -89,7 +99,7 @@ class LLMClient:
             kw["response_format"] = response_format
         resp = self.client.chat.completions.create(**kw)
         if not resp.choices:
-            raise RuntimeError(f"OpenRouter returned no choices: {resp.model_dump_json()[:500]}")
+            raise EmptyResponse(f"OpenRouter returned no choices: {resp.model_dump_json()[:500]}")
         choice = resp.choices[0]
         msg = choice.message
         assistant: dict = {"role": "assistant", "content": msg.content}
@@ -183,15 +193,31 @@ class ModelRouter:
         extra: dict = {}
         if spec.effort:
             extra["reasoning"] = {"effort": spec.effort}
-        fallbacks = [m for m in spec.fallbacks if m != spec.id]
-        if fallbacks:
-            extra["models"] = fallbacks
         msgs = _with_cache_control(messages) if spec.cache_control else messages
-        res = self.client.chat(spec.id, msgs, tools=tools, tool_choice=tool_choice, max_tokens=spec.max_tokens,
-                               extra_body=extra)
+        res = self._chat_retry(spec, msgs, extra, tools=tools, tool_choice=tool_choice)
         self.last_model = res.model or spec.id
         self._record(role, self.last_model, res.usage)
         return res
+
+    def _chat_retry(self, spec: ModelSpec, messages: list[dict], extra: dict, **kw) -> ChatResult:
+        """One chat call; an empty response or a timeout is retried once, on the first fallback model if there
+        is one (else the same model), instead of losing the whole turn."""
+        from openai import APIConnectionError, APITimeoutError
+
+        fallbacks = [m for m in spec.fallbacks if m != spec.id]
+        attempts = [(spec.id, fallbacks)] + ([(fallbacks[0], fallbacks[1:])] if fallbacks else [(spec.id, [])])
+        for i, (model, rest) in enumerate(attempts):
+            body = {k: v for k, v in extra.items() if k != "models"}
+            if rest:
+                body["models"] = rest
+            try:
+                return self.client.chat(model, messages, max_tokens=spec.max_tokens, extra_body=body, **kw)
+            except (EmptyResponse, APITimeoutError, APIConnectionError) as exc:
+                if i == len(attempts) - 1:
+                    raise
+                print(f"  \033[2m[{model}: {type(exc).__name__}; retrying with {attempts[i + 1][0]}]\033[0m",
+                      file=sys.stderr)
+        raise AssertionError("unreachable")
 
     def call_json(self, role: str, system: str, user: str, schema: type[pydantic.BaseModel],
                   retries: int = 1) -> pydantic.BaseModel:
@@ -209,12 +235,9 @@ class ModelRouter:
                         + json.dumps(json_schema))
         messages = [{"role": "system", "content": sys_msg}, {"role": "user", "content": user}]
         extra: dict = {"reasoning": {"effort": spec.effort}} if spec.effort else {}
-        if spec.fallbacks:
-            extra["models"] = spec.fallbacks
         last_err = None
         for _ in range(retries + 1):
-            res = self.client.chat(spec.id, messages, max_tokens=spec.max_tokens, extra_body=extra,
-                                   response_format=response_format)
+            res = self._chat_retry(spec, messages, extra, response_format=response_format)
             self._record(role, res.model or spec.id, res.usage)
             try:
                 return schema.model_validate(_extract_json(res.text or ""))

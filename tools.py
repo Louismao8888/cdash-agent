@@ -225,7 +225,7 @@ def make_tools(state: dict) -> list[Tool]:
 
         Args:
             test_name: Exact test name, e.g. "ant-4-20km_vel_cpu_np96".
-            build_name: Exact full build name as shown by list_builds/get_build.
+            build_name: Build name as shown by list_builds/find_tests (short or full CDash name).
             days: How many days back from the current day (default 30, max 120).
         """
         return day().test_history(test_name, build_name, min(days, 120))

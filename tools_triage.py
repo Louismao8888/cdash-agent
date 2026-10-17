@@ -131,9 +131,11 @@ def make_triage_tools(state: dict) -> list[Tool]:
             c = ev["code"][name]
             if c.get("from_full") and c.get("to_full"):
                 state.setdefault("ranges", {})[name] = (c["from_full"], c["to_full"])
+                state["code_ranges_found"] = True   # code mode then requires reading a diff (agent.py)
         pt = ev.get("perf_tests") or {}
         if pt.get("from") and pt.get("to") and pt["from"] != pt["to"]:
             state.setdefault("ranges", {})["ali-perf-tests"] = (pt["from"], pt["to"])
+            state["code_ranges_found"] = True
         text = inv.render(ev)
         if judge and state.get("router") is not None:
             js = inv.judge(ev, state["repos"], state["router"])
