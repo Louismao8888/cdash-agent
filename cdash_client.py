@@ -93,8 +93,16 @@ class CDashClient:
     def iter_build_tests(self, build_id: str, page_size: int = 50) -> Iterator[dict[str, Any]]:
         return self.paginate(BUILD_TESTS_QUERY, {"build": build_id, "first": page_size}, ["build", "tests"])
 
-    def get_build_extras(self, build_id: str, max_errors: int = 20) -> dict[str, Any]:
-        return self.query(BUILD_EXTRAS_QUERY, {"build": build_id, "maxErrors": max_errors})["build"]
+    def get_build_extras(self, build_id: str, max_errors: int = 20, max_warnings: int = 5) -> dict[str, Any]:
+        return self.query(BUILD_EXTRAS_QUERY,
+                          {"build": build_id, "maxErrors": max_errors, "maxWarnings": max_warnings})["build"]
+
+    def get_build_errors(self, build_id: str, first: int = 50) -> list[dict[str, Any]]:
+        """Compile errors (type ERROR only) of one build. Raises CDashError if the build does not exist."""
+        build = self.query(BUILD_ERRORS_QUERY, {"build": build_id, "first": first})["build"]
+        if build is None:
+            raise CDashError(f"CDash has no build {build_id}")
+        return [e["node"] for e in build["buildErrors"]["edges"]]
 
     def get_site(self, site_id: str) -> dict[str, Any]:
         return self.query(SITE_QUERY, {"id": site_id})["site"]
@@ -152,12 +160,24 @@ query($build: ID, $first: Int!, $after: String) {
   }
 }"""
 
+# buildErrors holds errors AND warnings in submission order; unfiltered, the first 20 of a build with 50
+# configure-time warnings are all warnings (seen on frontier MALI builds), so the two are fetched separately.
 BUILD_EXTRAS_QUERY = """
-query($build: ID, $maxErrors: Int!) {
+query($build: ID, $maxErrors: Int!, $maxWarnings: Int!) {
   build(id: $build) {
     configure { log }
     notes(first: 20) { edges { node { name text } } }
-    buildErrors(first: $maxErrors) { edges { node {
+    buildErrors(first: $maxErrors, filters: {eq: {type: ERROR}}) { edges { node {
+      type sourceFile sourceLine targetName command stdOutput stdError exitCondition } } }
+    buildWarnings: buildErrors(first: $maxWarnings, filters: {eq: {type: WARNING}}) { edges { node {
+      type sourceFile sourceLine targetName command stdOutput stdError exitCondition } } }
+  }
+}"""
+
+BUILD_ERRORS_QUERY = """
+query($build: ID, $first: Int!) {
+  build(id: $build) {
+    buildErrors(first: $first, filters: {eq: {type: ERROR}}) { edges { node {
       type sourceFile sourceLine targetName command stdOutput stdError exitCondition } } }
   }
 }"""

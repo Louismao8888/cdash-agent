@@ -73,6 +73,8 @@ class Scan:
     persistent: list[tuple[TestKey, str | None]]     # (key, first failing day seen in window or None)
     fixed: list[tuple[TestKey, Run]]                 # FAILED -> PASSED on this day
     missing_days: list[str]
+    incomplete_days: list[str] = field(default_factory=list)  # cached, but fetched early or without builds
+    no_data: bool = False                            # no builds cached for the day itself
 
 
 def _run_or_none(ds: DayStore, d: date, key: TestKey) -> Run | None:
@@ -98,6 +100,8 @@ def detect(ds: DayStore, day: date, lookback: int = 7, lookahead: int = 3, perf=
     today = ds.runs(day)
     missing = [(day - timedelta(days=i)).isoformat() for i in range(1, lookback + 1)
                if ds.snapshot(day - timedelta(days=i)) is None]
+    window = [(day - timedelta(days=i), ds.snapshot(day - timedelta(days=i))) for i in range(lookback + 1)]
+    incomplete = [d.isoformat() for d, snap in window if snap and (not snap.get("complete") or not snap["builds"])]
     transitions, persistent, fixed = [], [], []
     counts = {"failed": 0, "new": 0, "persistent": 0, "no_history": 0, "fixed": 0, "flaky_in_build": 0}
     for key, run in today.items():
@@ -143,7 +147,8 @@ def detect(ds: DayStore, day: date, lookback: int = 7, lookahead: int = 3, perf=
             transitions.append(t)
             counts["new"] += 1
     transitions.sort(key=lambda t: (t.key.site, t.key.build, t.kind, t.key.test))
-    return Scan(day.isoformat(), lookback, transitions, counts, persistent, fixed, missing)
+    return Scan(day.isoformat(), lookback, transitions, counts, persistent, fixed, missing, incomplete,
+                no_data=not (ds.snapshot(day) or {}).get("builds"))
 
 
 def previous_values(t: Transition, perf=None) -> dict:
@@ -337,13 +342,21 @@ def render_incident(inc: dict, max_tests: int = 12) -> str:
 
 def render_scan(scan: Scan, incidents: list[dict], limit: int = 15) -> str:
     c = scan.counts
+    if scan.no_data:
+        return (f"Error: no CDash builds for {scan.day} in the local cache (not fetched, fetched too early, offline, "
+                "or the fetch failed). This is missing data, not a day without new failures.")
     lines = [f"CDash day {scan.day} (lookback {scan.lookback} days): {c['failed']} failed tests = "
              f"{c['new']} new PASSED->FAILED + {c['persistent']} still failing + {c['no_history']} with no "
              f"result in the window; {c['fixed']} fixed (FAILED->PASSED)."]
     if scan.missing_days:
         lines.append(f"Days with no cached data in the window: {', '.join(scan.missing_days)}")
+    if scan.incomplete_days:
+        lines.append(f"Data warning: incomplete data (fetched before the day's results were final, or no builds) "
+                     f"for {', '.join(scan.incomplete_days)}. Missing tests there are unknown, not passed; "
+                     + ("new failures on this day may be missing." if scan.day in scan.incomplete_days else
+                        "a test whose last result fell on those days may be misjudged."))
     if not incidents:
-        lines.append("No new failures.")
+        lines.append("No new failures in the cached data." if scan.day in scan.incomplete_days else "No new failures.")
         return "\n".join(lines)
     lines.append(f"\n{len(incidents)} incident(s) (new failures grouped by site, build, kind and commit pair):")
     lines.append("id | tests | kind | site | build | albany | trilinos | code changed | example tests")

@@ -553,7 +553,10 @@ def summarize(ev: dict) -> list[str]:
                        + (" and ali-perf-tests had no commits in the window" if pt.get("status") == "unchanged" else "")
                        + ": a code change cannot explain it (look at environment, machine, inputs).")
     be = ev.get("build_errors") or {}
-    if be:
+    if be and not be["errors"]:
+        out.append(f"Build {be['build_id']} has {be['count']} build errors, but none is in the local cache "
+                   f"(older snapshots stored warnings first); use build_triage({be['build_id']}) to fetch them.")
+    elif be:
         out.append(f"Build {be['build_id']} has {be['count']} build errors, e.g. "
                    + " | ".join(f"{e['file']}:{e['line']}: {e['message'][-160:]}" for e in be["errors"][:2]))
         for name in ("albany", "trilinos"):

@@ -14,7 +14,7 @@ export OPENROUTER_API_KEY=sk-or-v1-...      # 不要写进代码或提交到仓�
 - **不调用任何模型的分诊报告**：`.venv/bin/python agent.py --triage --date 2026-10-07`（加 `--judge` 会用便宜的子调用模型给嫌疑 PR 打分）。
 - 单次提问：`.venv/bin/python agent.py --date 2026-10-07 -q "10-07 新坏了哪些测试？是哪个改动导致的？"`（加 `--code` 等同于 `/code`）
 - **GUI**：`.venv/bin/python gui.py --date 2026-10-07`，然后打开 http://127.0.0.1:8080（默认只监听本机；`--port`、`--offline` 等参数和 REPL 相同）。详见下面的 [GUI](#gui)。
-- 离线：`--offline` 只用本地缓存，不访问 CDash / GitHub，也不会覆盖缓存。
+- 离线：`--offline` 只用本地缓存，不访问 CDash / GitHub，也不会覆盖缓存。需要联网的 CDash 工具（`test_history`、`cdash_graphql`）在离线时直接报错，不会返回空结果。
 - 测试：`.venv/bin/pip install -r requirements-dev.txt && .venv/bin/pytest -q tests`（离线，用 `tests/fixtures` 里裁剪过的真实数据；需要 git 仓库的测试在没有 `data/repos` 时自动跳过）。
 
 ### REPL 命令
@@ -81,7 +81,7 @@ export OPENROUTER_API_KEY=sk-or-v1-...      # 不要写进代码或提交到仓�
 |---|---|
 | `cdash_client.py` | CDash GraphQL 客户端（只读）；`cdash_time` 修正 CDash 时间戳（见下） |
 | `snapshot.py` | 抓取某个测试日的全部数据，缓存到 `data/Albany/<date>/`（schema v2） |
-| `daydata.py` | 单日查询，给模型的紧凑文本 |
+| `daydata.py` | 单日查询，给模型的紧凑文本；`build_triage` 一次给出一个 build 的摘要、与上一次运行的差别、configure 问题、编译错误和按原因分组的失败测试 |
 | `failparse.py` | 确定性解析：回归比较行、response 值、banner / configure 里的 commit、失败分类 |
 | `history.py` | 多日数据：每个 (site, build, test) 每天一个 Run；合并同一 build 里的重复提交；按优先级确定每个测试的 commit；每天的解析结果缓存在 `extracts.json` |
 | `regress.py` | PASSED → FAILED 检测、上次通过的值、之后几天的稳定性、事件分组 |
@@ -111,6 +111,8 @@ export OPENROUTER_API_KEY=sk-or-v1-...      # 不要写进代码或提交到仓�
 
 - CDash GraphQL 返回的时间其实是 UTC，却标成了 `-04:00`（已用 index API 的 epoch 和 CTest 自己的 "Start testing: 03:01 MDT" 核对）。`cdash_time()` 会去掉这个错误的偏移；按天归属在本地用修正后的时间判断。
 - CTest 把**通过**的测试输出截到 1024 字节：Albany 自己的测试大多仍保留 response 值；性能测试没有，要从 ali-perf-data 取。
+- GraphQL 的 `buildErrors` 按提交顺序混着返回 error 和 warning：frontier 的 MALI build 前 20 条全是 CMake 警告，真正的编译错误一条都没取到。现在快照分开取（`build_error_samples` 只放 error，`build_warning_samples` 放前 5 条 warning）。旧快照没有重抓：缓存里的 error 少于 build 报告的数量时，`build_triage` 会到 CDash 补取，离线时会说明缺了几条。
+- 数据不完整时明确说出来：快照在当天结果定下来之前抓的，或者一个 build 都没有（例如 10-18 是在 10-17 抓的），工具结果开头会加 `Data warning`；`new_failures` 遇到没有数据的日期会报错，不再显示"No new failures"；测试输出没缓存时会注明，不会当成空输出。
 - 同一个 build 里可能有同一个测试的多次提交（例如 pm-gpu 先 NOT_RUN 后 FAILED）：取 id 最大且不是 NOT_RUN 的那一次。
 - `corePDEs_SteadyHeat2D_RegressFail` 是故意失败的测试（PASSED，但输出里有 `!=`），只有 FAILED 的测试才会被当成数值失败。
 - 比较的判定与 Albany 源码一致（`RegressionTests::scaledCompare`）：只有 |差| 同时超过 abs tol 和 rel tol ×（两数绝对值的平均）时才算失败；报告里同时给出两个超出倍数。

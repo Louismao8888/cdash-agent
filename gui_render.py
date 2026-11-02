@@ -24,7 +24,7 @@ TOOL_ICONS = {
     "new_failures": "new_releases", "list_incidents": "list", "get_incident": "report", "get_transition": "timeline",
     "investigate": "travel_explore", "commit_range": "commit", "pr_details": "merge", "show_diff": "difference",
     "test_definition": "description", "remember": "bookmark_add", "recall": "bookmarks", "list_builds": "build",
-    "get_build": "build", "get_configure_log": "settings", "find_tests": "search", "failure_summary": "summarize",
+    "get_build": "build", "build_triage": "construction", "get_configure_log": "settings", "find_tests": "search", "failure_summary": "summarize",
     "get_test": "science", "search_outputs": "manage_search", "slow_tests": "speed", "test_history": "history",
     "compare_with_date": "compare_arrows", "cdash_graphql": "api",
 }

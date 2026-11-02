@@ -165,9 +165,14 @@ def _fetch_build(client: CDashClient, b: dict, tz: ZoneInfo) -> tuple[dict, list
     if (extras.get("configure") or {}).get("log"):
         outputs[f"configure:{b['id']}"] = extras["configure"]["log"]
     build["notes"] = [n["node"] for n in extras["notes"]["edges"]]
+    # Errors only (snapshots fetched before this change mix in warnings; daydata.DayData.build_errors copes).
     build["build_error_samples"] = [
         {k: (v[:1500] if isinstance(v, str) else v) for k, v in e["node"].items()}
         for e in extras["buildErrors"]["edges"]
+    ]
+    build["build_warning_samples"] = [
+        {k: (v[:800] if isinstance(v, str) else v) for k, v in e["node"].items()}
+        for e in extras["buildWarnings"]["edges"]
     ]
     return build, tests, outputs
 

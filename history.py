@@ -271,7 +271,7 @@ class DayStore:
         else:
             snap, outputs = load_or_fetch(d, self.project, self.project_id, offline=self.offline, log=self.log)
             self._snaps[k] = snap
-        dd = DayData(snap, outputs)
+        dd = DayData(snap, outputs, offline=self.offline)
         self._days[k] = dd
         while len(self._days) > 3:
             self._days.popitem(last=False)
@@ -286,6 +286,15 @@ class DayStore:
     def build(self, d: date, build_id: str) -> dict | None:
         snap = self.snapshot(d)
         return next((b for b in snap["builds"] if b["id"] == str(build_id)), None) if snap else None
+
+    def previous_build(self, d: date, build: dict, lookback: int = 3) -> dict | None:
+        """The same build (name and site) on the closest earlier cached day, if any."""
+        for i in range(1, lookback + 1):
+            snap = self.snapshot(d - timedelta(days=i))
+            for b in (snap or {}).get("builds", []):
+                if b["name"] == build["name"] and b["site"] == build["site"]:
+                    return b
+        return None
 
     def find_test_day(self, test_id: str, around: date | None = None, span: int = 30) -> date | None:
         """Which cached day holds a test id (ids grow over time, so search outward from `around`)."""

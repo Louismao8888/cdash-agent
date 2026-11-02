@@ -70,8 +70,12 @@ printed as "Response Test N: computed != expected (rel R abs A)".
 ali-perf-tests is pulled when a perf run starts, so its revision is inferred from the run's start time.
 - CTest truncates PASSED test output to 1024 bytes on CDash. For perf tests the full logs are in \
 github.com/sandialabs/ali-perf-data; the tools use them for previous values when the commits match.
-- The current day's builds and tests are local; test_history, cdash_graphql, pr_details and \
+- The current day's builds and tests are local; test_history, cdash_graphql, build_triage, pr_details and \
 investigate may use the network.
+- For a build_broken incident or a build with compile errors, build_triage(build_id) gives the compile errors, \
+configure problems and failed tests in one call.
+- A result that starts with "Data warning" or says data is missing or not cached is a gap in the data: never \
+read it as "nothing failed" or "no results"; say what is missing.
 
 How to work on "what broke / why / which commit":
 1. new_failures(day) -> incidents (tests that went PASSED->FAILED together for the same reason).

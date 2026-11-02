@@ -60,16 +60,60 @@ def clip(text: str, limit: int = MAX_TOOL_CHARS) -> str:
     return text[:limit] + f"\n... [clipped {len(text) - limit} chars; narrow the query]"
 
 
+OFFLINE_ERROR = "Error: offline mode, CDash was not queried (this is not an empty result)."
+CONFIGURE_PROBLEM = r"CMake Error|error:|FATAL|Could NOT find|Configuring incomplete"
+
+
 class DayData:
-    def __init__(self, snap: dict, outputs: dict[str, str], client: CDashClient | None = None):
+    def __init__(self, snap: dict, outputs: dict[str, str], client: CDashClient | None = None,
+                 offline: bool = False):
         self.snap = snap
         self.outputs = outputs
         self.client = client or CDashClient()
+        self.offline = offline
         self.date = date.fromisoformat(snap["date"])
         self.builds = snap["builds"]
         self.tests = snap["tests"]
         self.builds_by_id = {b["id"]: b for b in self.builds}
         self.tests_by_id = {t["id"]: t for t in self.tests}
+
+    # ---- data gaps ----------------------------------------------------------------
+    # An empty answer from an incomplete snapshot reads like "nothing failed"; say which one it is.
+
+    def data_warning(self) -> str | None:
+        s = self.snap
+        if not self.builds:
+            return (f"Data warning: the cached snapshot of {s['date']} has no builds (fetched {s['fetched_at']}). "
+                    "This is missing data, not a day without failures.")
+        if not s.get("complete"):
+            return (f"Data warning: {s['date']} was fetched at {s['fetched_at']}, before its results were final "
+                    f"(window ends {s['window_end']}; results keep arriving for hours after). Builds and tests may "
+                    "be missing, so absent results do not mean passed or not run.")
+        return None
+
+    def _warn(self, text: str) -> str:
+        w = self.data_warning()
+        return f"{w}\n{text}" if w else text
+
+    def build_errors(self, build: dict, limit: int = 20) -> dict:
+        """Compile errors of a build: the cached samples, completed from CDash when the cache holds fewer than
+        the build reports. Snapshots fetched before errors and warnings were stored apart mix in warnings."""
+        count = build.get("build_errors") or 0
+        errors = [e for e in build.get("build_error_samples") or [] if e.get("type") == "ERROR"]
+        res = {"count": count, "errors": errors[:limit], "source": "local cache", "note": None}
+        if count <= 0 or len(errors) >= min(count, limit):
+            return res
+        if self.offline:
+            res["note"] = (f"only {len(errors)} of {count} compile errors are in the local cache "
+                           "(offline mode, CDash was not queried)")
+            return res
+        try:
+            res["errors"] = self.client.get_build_errors(build["id"], first=limit)
+            res["source"] = "CDash (live)"
+        except Exception as exc:
+            res["note"] = (f"only {len(errors)} of {count} compile errors are in the local cache and fetching the "
+                           f"rest from CDash failed: {exc}")
+        return res
 
     # ---- overview (goes into the system prompt) ------------------------------
 
@@ -118,15 +162,16 @@ class DayData:
                          "trilinos": b.get("versions", {}).get("trilinos_commit")})
         cols = ["id", "short_name", "site", "start", "tests_passed", "tests_failed", "tests_not_run",
                 "build_errors", "build_warnings", "test_duration_s", "albany", "trilinos"]
-        return f"{len(rows)} builds\n" + table(rows, cols)
+        return self._warn(f"{len(rows)} builds\n" + table(rows, cols))
 
     def build_details(self, build_id: str) -> str:
         b = self.builds_by_id.get(str(build_id))
         if not b:
-            return f"No build {build_id} on {self.date}. Use list_builds to see valid ids."
+            return self._warn(f"No build {build_id} on {self.date}. Use list_builds to see valid ids.")
         tests = [t for t in self.tests if t["build_id"] == b["id"]]
         status = Counter(t["status"] for t in tests)
-        info = {k: v for k, v in b.items() if k not in ("build_error_samples", "configure_command", "notes")}
+        info = {k: v for k, v in b.items()
+                if k not in ("build_error_samples", "build_warning_samples", "configure_command", "notes")}
         out = [json.dumps(info, indent=1)]
         out.append(f"\nTest status counts: {dict(status)}")
         if tests:
@@ -140,20 +185,98 @@ class DayData:
         out.append(f"\nConfigure command:\n{b.get('configure_command') or '-'}")
         if b.get("notes"):
             out.append("\nNotes:\n" + "\n".join(f"- {n['name']}: {n['text'][:2000]}" for n in b["notes"]))
-        if b.get("build_error_samples"):
-            out.append(f"\nFirst {len(b['build_error_samples'])} build errors:")
-            for e in b["build_error_samples"]:
-                out.append(f"- [{e.get('type')}] {e.get('sourceFile')}:{e.get('sourceLine')} target={e.get('targetName')}\n"
+        stored = [e for e in b.get("build_error_samples") or [] if e.get("type") == "ERROR"]
+        if stored:
+            out.append(f"\nFirst {len(stored)} of {b['build_errors']} compile errors:")
+            for e in stored:
+                out.append(f"- {e.get('sourceFile')}:{e.get('sourceLine')} target={e.get('targetName')}\n"
                            f"  {(e.get('stdError') or e.get('stdOutput') or '')[:800]}")
+        if b["build_errors"] > len(stored):
+            out.append(f"\n{b['build_errors'] - len(stored)} of {b['build_errors']} compile errors are not in the "
+                       "local cache; build_triage fetches them from CDash.")
         return clip("\n".join(out))
 
     def configure_log(self, build_id: str, grep: str | None = None, max_chars: int = 8000) -> str:
         log = self.outputs.get(f"configure:{build_id}")
         if log is None:
-            return f"No configure log stored for build {build_id}."
+            if str(build_id) not in self.builds_by_id:
+                return self._warn(f"No build {build_id} on {self.date}. Use list_builds to see valid ids.")
+            if not self.outputs:
+                return f"Error: test outputs and configure logs of {self.date} are not in the local cache."
+            return f"No configure log is cached for build {build_id}: CDash had none when the day was fetched."
         if grep:
             return grep_text(log, grep, max_chars=max_chars)
         return head_tail(log, max_chars)
+
+    def build_triage(self, build_id: str, prev: dict | None = None, max_errors: int = 10, examples: int = 3) -> str:
+        """Everything needed to triage one build in one result: summary, change since `prev` (the same build
+        on an earlier day), configure problems, compile errors and failed tests grouped by cause."""
+        b = self.builds_by_id.get(str(build_id))
+        if not b:
+            return self._warn(f"No build {build_id} on {self.date}. Use list_builds to see valid ids.")
+        v = b.get("versions", {})
+        out = [f"Build {b['id']} {short_build_name(b['name'])} @ {b['site']} ({b['type']}), started {b['start']}; "
+               f"{b['url']}",
+               f"Compiler {b.get('compiler') or '-'}; OS {b.get('os') or '-'}",
+               f"Versions: Albany {v.get('albany_commit', '-')}, Trilinos {v.get('trilinos_commit', '-')} "
+               "(majority of the test banners)",
+               f"Configure: return {fmt_num(b.get('configure_return'))}, {b['configure_errors']} errors, "
+               f"{b['configure_warnings']} warnings | Build: {b['build_errors']} errors, {b['build_warnings']} "
+               f"warnings | Tests: {b['tests_passed']} passed, {b['tests_failed']} failed, "
+               f"{b['tests_not_run']} not run"]
+        if b["tests_passed"] < 0:
+            out.append("CDash reports -1 tests: no test results were submitted (the build or test step did not run).")
+
+        if prev is None:
+            out.append("\nNo earlier run of this build (same name and site) in the previous days to compare with.")
+        else:
+            pv = prev.get("versions", {})
+            changes = [f"tests {prev['tests_passed']}/{prev['tests_failed']}/{prev['tests_not_run']} -> "
+                       f"{b['tests_passed']}/{b['tests_failed']}/{b['tests_not_run']} (passed/failed/not run)"]
+            for key, label in (("configure_errors", "configure errors"), ("build_errors", "build errors")):
+                if prev[key] != b[key]:
+                    changes.append(f"{label} {prev[key]} -> {b[key]}")
+            for key, label in (("albany_commit", "Albany"), ("trilinos_commit", "Trilinos")):
+                if pv.get(key) != v.get(key):
+                    changes.append(f"{label} {pv.get(key, '-')} -> {v.get(key, '-')}")
+            if prev.get("configure_command") != b.get("configure_command"):
+                changes.append("configure command changed")
+            if prev.get("compiler") != b.get("compiler"):
+                changes.append(f"compiler {prev.get('compiler')} -> {b.get('compiler')}")
+            out.append(f"\nSince build {prev['id']} ({prev['start'][:10]}): " + "; ".join(changes))
+
+        log = self.outputs.get(f"configure:{b['id']}")
+        if b["configure_errors"] or (b.get("configure_return") or 0) != 0:
+            if log is None:
+                out.append("\nConfigure problems: the configure log is not in the local cache.")
+            else:
+                out.append("\nConfigure problems (log lines):\n"
+                           + grep_text(log, CONFIGURE_PROBLEM, context=1, max_chars=1500))
+
+        errs = self.build_errors(b, limit=max_errors)
+        if errs["count"]:
+            by_file = Counter(e.get("sourceFile") or "(no file)" for e in errs["errors"])
+            out.append(f"\nCompile errors: {errs['count']} reported; {len(errs['errors'])} shown "
+                       f"(source: {errs['source']})"
+                       + (". Files: " + ", ".join(f"{f.split('/')[-1]} x{n}" for f, n in by_file.most_common(6))
+                          if by_file else ""))
+            if errs["note"]:
+                out.append(f"Note: {errs['note']}.")
+            for e in errs["errors"]:
+                text = e.get("stdError") or e.get("stdOutput") or ""
+                first = next((ln for ln in text.splitlines() if "error" in ln.lower()), text[:300])
+                out.append(f"- {e.get('sourceFile') or '-'}:{e.get('sourceLine') or '-'}: {first.strip()[:300]}")
+
+        failed = [t for t in self.tests if t["build_id"] == b["id"] and t["status"] != "PASSED"]
+        if failed:
+            out.append(f"\nNon-passing tests by cause ({len(failed)}; id name):")
+            for cause, ts in sorted(self._cause_groups(failed).items(), key=lambda kv: -len(kv[1])):
+                ex = "; ".join(f"{t['id']} {t['name']}" for t in ts[:examples])
+                out.append(f"- {cause}: {len(ts)}, e.g. {ex}")
+        elif b["tests_failed"] > 0:
+            out.append(f"\nCDash counts {b['tests_failed']} failed tests but none is in the local cache.")
+        out.append("\nNext: new_failures for what is new, get_test(id) for one test, get_configure_log(build_id, grep).")
+        return clip(self._warn("\n".join(out)))
 
     # ---- tests ----------------------------------------------------------------
 
@@ -193,14 +316,24 @@ class DayData:
         if shown < total:
             head += (". Not all rows are shown: add filters (build_id, site, name_contains), "
                      "or use failure_summary for an overview of failures")
-        return head + "\n" + body
+        if build_id and str(build_id) not in self.builds_by_id:
+            head = f"No build {build_id} on {self.date}. Use list_builds to see valid ids.\n" + head
+        return self._warn(head + "\n" + body)
+
+    def _cause_groups(self, failed: list[dict]) -> dict[str, list[dict]]:
+        groups: dict[str, list[dict]] = {}
+        for t in failed:
+            cause = ("not run" if t["status"] == "NOT_RUN" else
+                     classify_failure(t, self.outputs.get(t["id"], ""), self.builds_by_id.get(t["build_id"])))
+            groups.setdefault(cause, []).append(t)
+        return groups
 
     def failure_summary(self, build_name_contains: str | None = None, site: str | None = None,
                         examples: int = 3) -> str:
         failed = [t for t in self._filter_tests(build_name_contains=build_name_contains, site=site)
                   if t["status"] != "PASSED"]
         if not failed:
-            return "No failed or not-run tests match."
+            return self._warn("No failed or not-run tests match.")
         out = [f"{len(failed)} non-passing tests: "
                + ", ".join(f"{k}={v}" for k, v in Counter(t["status"] for t in failed).items())]
 
@@ -214,27 +347,26 @@ class DayData:
             out.append(f"{bid} | {short_build_name(b['name'])} | {b['site']} | {c.get('FAILED', 0)} | "
                        f"{c.get('NOT_RUN', 0)} | {b['build_errors']}")
 
-        groups: dict[str, list[dict]] = {}
-        for t in failed:
-            cause = ("not run" if t["status"] == "NOT_RUN" else
-                     classify_failure(t, self.outputs.get(t["id"], ""), self.builds_by_id.get(t["build_id"])))
-            groups.setdefault(cause, []).append(t)
         out.append("\nBy cause (deterministic rules on the output; numerical = regression comparison failed), "
                    "with example tests (id name @ site):")
-        for cause, ts in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        for cause, ts in sorted(self._cause_groups(failed).items(), key=lambda kv: -len(kv[1])):
             sites = Counter(t["site"] for t in ts)
             ex = "; ".join(f"{t['id']} {t['name']} @ {t['site']}" for t in ts[:examples])
             out.append(f"- {cause}: {len(ts)} tests ({', '.join(f'{s}={n}' for s, n in sites.most_common())}). "
                        f"e.g. {ex}")
         out.append("\nUse find_tests / get_test on a build or test id for details.")
-        return clip("\n".join(out))
+        return clip(self._warn("\n".join(out)))
 
     def test_details(self, test_id: str, grep: str | None = None, max_output_chars: int = 6000) -> str:
         t = self.tests_by_id.get(str(test_id))
         if not t:
-            return f"No test {test_id} on {self.date}."
+            return self._warn(f"No test {test_id} on {self.date}.")
         out = [json.dumps({**t, "url": f"{self.snap['cdash_url']}/tests/{t['id']}"}, indent=1)]
-        text = self.outputs.get(t["id"], "")
+        if t["id"] not in self.outputs:
+            out.append(f"\nThe output of this test is not in the local cache (CDash reported "
+                       f"{t.get('output_chars', '?')} chars); comparisons and values could not be parsed.")
+            return clip("\n".join(out))
+        text = self.outputs[t["id"]]
         comps = failparse.parse_comparisons(text) if t["status"] == "FAILED" else []
         if comps:
             att, fail = failparse.comparison_counts(text)
@@ -257,9 +389,12 @@ class DayData:
             rx = re.compile(pattern, re.IGNORECASE)
         except re.error as exc:
             return f"Invalid regex: {exc}"
-        hits = []
+        hits, uncached = [], 0
         for t in self._filter_tests(status=status, build_id=build_id):
-            text = self.outputs.get(t["id"], "")
+            if t["id"] not in self.outputs:
+                uncached += 1
+                continue
+            text = self.outputs[t["id"]]
             matches = [m for m in (ln for ln in text.splitlines()) if rx.search(m)]
             if matches:
                 hits.append({"id": t["id"], "name": t["name"], "build": short_build_name(t["build_name"]),
@@ -267,7 +402,10 @@ class DayData:
                              "first_match": matches[0].strip()[:200]})
         hits.sort(key=lambda h: -h["n_match"])
         head = f"{len(hits)} tests whose output matches /{pattern}/; showing {min(len(hits), limit)}\n"
-        return clip(head + table(hits[:limit], ["id", "name", "build", "site", "status", "n_match", "first_match"]))
+        if uncached:
+            head += f"{uncached} tests were not searched: their output is not in the local cache.\n"
+        return clip(self._warn(head + table(hits[:limit],
+                                            ["id", "name", "build", "site", "status", "n_match", "first_match"])))
 
     def slow_tests(self, min_ratio: float = 1.3, min_seconds: float = 5.0, build_name_contains: str | None = None,
                    limit: int = 40) -> str:
@@ -279,14 +417,16 @@ class DayData:
         rows.sort(key=lambda t: -(t["ratio_to_mean"] or 0))
         display = [{**r, "build": short_build_name(r["build_name"])} for r in rows[:limit]]
         cols = ["id", "name", "build", "site", "time_s", "cdash_mean_s", "cdash_std_s", "ratio_to_mean"]
-        return clip(f"{len(rows)} passed tests with time >= {min_seconds}s and time/mean >= {min_ratio}\n"
-                    + table(display, cols))
+        return clip(self._warn(f"{len(rows)} passed tests with time >= {min_seconds}s and time/mean >= {min_ratio}\n"
+                               + table(display, cols)))
 
     # ---- live CDash queries -----------------------------------------------------
 
     def test_history(self, test_name: str, build_name: str, days: int = 30) -> str:
         from snapshot import parse_header
 
+        if self.offline:
+            return OFFLINE_ERROR
         end = datetime.fromisoformat(self.snap["window_end"])
         start = end - timedelta(days=days)
         nodes = self.client.get_test_history(self.snap["project_id"], build_name, test_name,
@@ -319,14 +459,21 @@ class DayData:
     def graphql(self, query: str, variables: dict | None = None) -> str:
         if re.search(r"\bmutation\b", query, re.IGNORECASE):
             return "Only read-only queries are allowed."
+        if self.offline:
+            return OFFLINE_ERROR
         data = self.client.query(query, variables or {})
-        return clip(json.dumps(data, indent=1))
+        text = json.dumps(data, indent=1)
+        if data and all(v is None for v in data.values()):
+            text += ("\nCDash returned null: the requested id does not exist or is not visible. "
+                     "This is not an empty result.")
+        return clip(text)
 
     # ---- cross-day comparison -----------------------------------------------------
 
     def compare_with(self, other: "DayData", min_seconds: float = 5.0, limit: int = 40) -> str:
         a, b = other, self  # a = reference day, b = this day
-        out = [f"Comparing {b.date} (this day) against {a.date} (reference)"]
+        out = [w for w in (b.data_warning(), a.data_warning()) if w]
+        out.append(f"Comparing {b.date} (this day) against {a.date} (reference)")
 
         key_b = lambda x: (x["name"], x["site"])  # noqa: E731
         ab, bb = {key_b(x): x for x in a.builds}, {key_b(x): x for x in b.builds}

@@ -131,6 +131,22 @@ def make_tools(state: dict) -> list[Tool]:
         """
         return day().build_details(build_id)
 
+    @tool(level="fetch")
+    def build_triage(build_id: str, max_errors: int = 10) -> str:
+        """Triage one build in a single call: summary and code versions, what changed since the same build's
+        previous run, configure problems, compile errors (fetched from CDash when the cache lacks them) and
+        non-passing tests grouped by cause. Use it first for a broken or badly failing build instead of
+        get_build + get_configure_log + find_tests.
+
+        Args:
+            build_id: CDash build id, e.g. "4278627".
+            max_errors: Max compile errors to list (default 10, max 50).
+        """
+        dd = day()
+        b = dd.builds_by_id.get(str(build_id))
+        prev = state["ds"].previous_build(dd.date, b) if b else None
+        return dd.build_triage(build_id, prev, max(1, min(max_errors, 50)))
+
     @tool
     def get_configure_log(build_id: str, grep: str | None = None) -> str:
         """Read a build's CMake configure log (compiler detection, TPL versions, options).
@@ -258,5 +274,5 @@ def make_tools(state: dict) -> list[Tool]:
         variables = json.loads(variables_json) if variables_json else None
         return day().graphql(query, variables)
 
-    return [list_builds, get_build, get_configure_log, find_tests, failure_summary, get_test, search_outputs, slow_tests,
+    return [list_builds, get_build, build_triage, get_configure_log, find_tests, failure_summary, get_test, search_outputs, slow_tests,
             test_history, compare_with_date, cdash_graphql]
