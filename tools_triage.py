@@ -17,7 +17,7 @@ from typing import Literal
 import investigate as inv
 import regress
 import testdefs
-from daydata import clip
+from daydata import clip, short_build_name
 from repos import REPO_SPECS, GitError
 from tools import Tool, tool
 
@@ -30,8 +30,30 @@ def _day_of_incident(incident_id: str) -> date | None:
     return date(2000 + int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
 
 
+def _mentions(text: str, name: str) -> bool:
+    return re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", text, re.IGNORECASE) is not None
+
+
 def make_triage_tools(state: dict) -> list[Tool]:
     ds, store = state["ds"], state["store"]
+
+    def _about_other_build(inc: dict, cause: str) -> str | None:
+        """What other build or site the cause names, when it names builds or sites of the incident's day(s) but none
+        of the incident's own (a cause for build B stored on an incident of build A misleads later sessions)."""
+        own_ids = {r["build_id"] for t in inc["transitions"] for r in (t["first_fail"], t.get("last_pass")) if r}
+        builds, sites = {}, set()
+        for d in {t["first_fail"]["day"] for t in inc["transitions"]}:
+            for b in (ds.snapshot(date.fromisoformat(d)) or {}).get("builds", []):
+                builds.setdefault(short_build_name(b["name"]), set()).add(b["id"])
+                sites.add(b["site"])
+        named_builds = {n for n, ids in builds.items() if _mentions(cause, n) or any(_mentions(cause, i) for i in ids)}
+        named_sites = {s for s in sites if _mentions(cause, s) or _mentions(cause, s.split(".")[0])}
+        own_build = inc["build"] in named_builds or any(_mentions(cause, i) for i in own_ids)
+        if named_builds and not own_build:
+            return "build " + ", ".join(sorted(named_builds))
+        if named_sites and inc["site"] not in named_sites:
+            return "site " + ", ".join(sorted(named_sites))
+        return None
 
     def scan(d: date, lookback: int):
         s = regress.detect(ds, d, lookback=lookback, perf=state.get("perf"))
@@ -334,6 +356,10 @@ def make_triage_tools(state: dict) -> list[Tool]:
         if inc.get("status") in ("explained", "dismissed"):
             return (f"{ANSWER_DELIVERED} {incident_id} is already {inc['status']} by the user; the proposed cause was "
                     "not stored.")
+        if other := _about_other_build(inc, cause):
+            return (f"{ANSWER_DELIVERED} The proposed cause was NOT stored for {incident_id}: it names {other}, but "
+                    f"the incident is {inc['build']} @ {inc['site']}. Builds without failing tests (e.g. a broken "
+                    "MALI build) have no incident of their own.")
         store.set_incident_status(incident_id, "needs-human", cause, by="agent", version=inv.evidence_version())
         return (f"{ANSWER_DELIVERED} Stored the proposed cause for {incident_id} (needs-human; the user confirms "
                 "with /resolve).")

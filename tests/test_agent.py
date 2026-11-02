@@ -274,6 +274,21 @@ def test_final_answer_never_overrides_the_user(ds, store, repos, fake_llm):
         agent.tools["final_answer"].parse('{"answer": "a", "confidence": "certain"}')
 
 
+def test_final_answer_does_not_store_a_cause_about_another_build(ds, store, repos, fake_llm):
+    agent = make_agent(ds, store, repos, fake_llm([]))
+    iid = _blake_incident(ds, store)   # blake.sandia.gov AlbanyPerfTests-gcc-12.2.0-Release-sfad
+    fa = agent.tools["final_answer"].fn
+    # the 2026-10-14 mistake: a frontier build's cause stored on a blake incident
+    out = fa(answer="a", cause="The frontier build failed because the Albany install was missing.", incident_id=iid)
+    assert "NOT stored" in out and "site frontier" in out and store.incident(iid)["conclusion"] is None
+    out = fa(answer="a", cause="Build Albany-gcc-cuda broke after Trilinos changed.", incident_id=iid)
+    assert "build Albany-gcc-cuda" in out and store.incident(iid)["conclusion"] is None
+    # naming the incident's own build or site (also next to another one) is fine
+    for cause in ("Albany PR #1222 changed the enthalpy residual.",
+                  "On blake, AlbanyPerfTests-gcc-12.2.0-Release-sfad changed with PR #1222; frontier is unaffected."):
+        assert "Stored the proposed cause" in fa(answer="a", cause=cause, incident_id=iid)
+
+
 def test_code_mode_rejects_final_answer_without_diff(ds, store, repos, fake_llm):
     client = fake_llm([("tools", [("final_answer", {"answer": "PR #1222"})]), ("text", "b"), ("text", "c")])
     agent = make_agent(ds, store, repos, client)

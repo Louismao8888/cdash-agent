@@ -225,14 +225,22 @@ class DayData:
                f"warnings | Tests: {b['tests_passed']} passed, {b['tests_failed']} failed, "
                f"{b['tests_not_run']} not run"]
         if b["tests_passed"] < 0:
-            out.append("CDash reports -1 tests: no test results were submitted (the build or test step did not run).")
+            peers = [x for x in self.builds if x["site"] == b["site"] and x["id"] != b["id"] and x["tests_passed"] < 0]
+            clean = [x for x in peers if not x["build_errors"] and not x["configure_errors"]]
+            out.append("CDash reports -1 tests: this build submitted no test results. That alone does not mean it "
+                       "failed: some builds only compile and install, and their tests run in another build "
+                       f"(e.g. AlbanyPerfTests-*). On {b['site']} {len(peers)} other build(s) report -1 today, "
+                       f"{len(clean)} of them without configure or build errors"
+                       + (f" ({', '.join(short_build_name(x['name']) for x in clean[:4])})" if clean else "")
+                       + ". Judge success from the error counts, not from -1.")
 
         if prev is None:
             out.append("\nNo earlier run of this build (same name and site) in the previous days to compare with.")
         else:
             pv = prev.get("versions", {})
-            changes = [f"tests {prev['tests_passed']}/{prev['tests_failed']}/{prev['tests_not_run']} -> "
-                       f"{b['tests_passed']}/{b['tests_failed']}/{b['tests_not_run']} (passed/failed/not run)"]
+            counts = [(x["tests_passed"], x["tests_failed"], x["tests_not_run"]) for x in (prev, b)]
+            changes = ["tests {}/{}/{} -> {}/{}/{} (passed/failed/not run)".format(*counts[0], *counts[1])
+                       if counts[0] != counts[1] else "same test counts"]
             for key, label in (("configure_errors", "configure errors"), ("build_errors", "build errors")):
                 if prev[key] != b[key]:
                     changes.append(f"{label} {prev[key]} -> {b[key]}")

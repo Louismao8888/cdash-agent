@@ -37,6 +37,18 @@ def test_build_triage_in_one_call(ds):
     assert "No build 999" in dd.build_triage("999")
 
 
+def test_minus_one_tests_is_not_called_a_failure(ds):
+    def no_tests(snap):
+        for b in snap["builds"]:
+            if b["site"] == "blake.sandia.gov":
+                b.update(tests_passed=-1, tests_failed=-1, tests_not_run=-1)
+
+    dd = day(ds, edit=no_tests)
+    text = dd.build_triage(BROKEN)
+    assert "did not run" not in text and "does not mean it failed" in text
+    assert "other build(s) report -1 today" in text
+
+
 def test_triage_tool_is_registered(ds, store, repos, fake_llm):
     from test_agent import make_agent
 
