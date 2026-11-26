@@ -11,3 +11,7 @@ __pycache__/
 
 # NiceGUI storage (GUI language preference)
 .nicegui/
+
+# local tool and editor settings
+.claude/
+.vscode/

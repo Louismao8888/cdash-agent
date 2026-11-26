@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Unintended Consequences Workshop</title>
+<style>
+  @page { size: Letter; margin: 0.8in 0.85in; }
+  body { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 10.5pt; line-height: 1.45; color: #1a1a1a; }
+  h1 { font-size: 18pt; margin: 0 0 2pt; }
+  .sub { color: #555; margin: 0 0 14pt; font-size: 10pt; }
+  h2 { font-size: 12.5pt; margin: 16pt 0 5pt; padding-bottom: 3pt; border-bottom: 1px solid #ccc; break-after: avoid; }
+  h3 { font-size: 11pt; margin: 10pt 0 3pt; break-after: avoid; }
+  p { margin: 4pt 0; }
+  ul, ol { margin: 3pt 0 6pt; padding-left: 18pt; }
+  li { margin: 2pt 0; }
+  .box { background: #f4f6f8; border-left: 3px solid #8c1515; padding: 6pt 10pt; margin: 6pt 0; }
+  li, .box { break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1>Unintended Consequences Workshop</h1>
+<p class="sub">CME290 Xplore &middot; Team submission</p>
+
+<p><strong>Project:</strong> An LLM agent that triages the nightly regression tests of Albany / Albany Land Ice (ALI), which are reported on the CDash dashboard. It finds tests that newly fail (PASSED &rarr; FAILED) and compares the computed value with the expected one. It then searches the Albany, Trilinos and ali-perf-tests repos for the commits and PRs between the last pass and the first fail, and suggests a likely cause. Later versions will propose &ldquo;reblesses&rdquo; (updating a test&rsquo;s expected value) and open PRs, but only after a human approves.</p>
+
+<h2>1. Who are the stakeholders?</h2>
+<ul>
+  <li><strong>Albany / ALI developers:</strong> they write the commits that break tests, and the agent names their PRs as suspects.</li>
+  <li><strong>Test and dashboard maintainers</strong> (including our Sandia mentor): they triage failures every day and are the main users.</li>
+  <li><strong>Upstream Trilinos developers:</strong> their changes often cause downstream failures, but they may never see the dashboard.</li>
+  <li><strong>ali-perf-tests maintainers:</strong> they own the test definitions and expected values.</li>
+  <li><strong>Code reviewers:</strong> they approve the rebless PRs the agent proposes.</li>
+  <li><strong>Downstream scientists:</strong> ice-sheet and climate modelers (e.g., DOE E3SM users) who depend on Albany giving correct numbers.</li>
+  <li><strong>Policymakers and the public:</strong> sea-level projections partly rest on these simulations.</li>
+  <li><strong>Sandia / DOE:</strong> they fund the software and are responsible for its credibility.</li>
+  <li><strong>HPC system administrators:</strong> some failures come from the machines themselves (compiler or module changes), not from code.</li>
+  <li><strong>New or outside contributors:</strong> they have less context and less standing to dispute an automated blame.</li>
+  <li><strong>Tool and service providers:</strong> CDash/Kitware, GitHub, and LLM providers (OpenRouter and the model vendors), who see our data and whose limits and costs shape the design.</li>
+  <li><strong>Our team, course staff, and future maintainers of the agent.</strong></li>
+</ul>
+
+<h2>2. One stakeholder: downstream scientists</h2>
+<p><strong>How the system recognizes them:</strong> only indirectly. Regression tests stand in for &ldquo;the physics is still right,&rdquo; and the agent&rsquo;s goal of catching every new failure exists to protect the people who rely on the results.</p>
+<p><strong>How the system ignores them:</strong></p>
+<ul>
+  <li>The agent sees numbers and tolerances, not meaning. A change from &minus;0.6796 to &minus;0.6862 is just &ldquo;outside tolerance by N times&rdquo; to the agent. It can&rsquo;t tell whether this is harmless solver noise or a change in how much ice is projected to be lost.</li>
+  <li>Its success metric is &ldquo;incident explained, dashboard green again.&rdquo; That serves developers, not the accuracy scientists care about.</li>
+  <li>Scientists aren&rsquo;t in the loop. Nobody tells them when expected values change, even though old and new runs may no longer be comparable.</li>
+  <li>It treats all tests the same, whether or not a test backs a published result.</li>
+</ul>
+
+<h2>3. Biggest likely unintended consequence</h2>
+<div class="box"><strong>The agent makes it too easy to accept regressions, so real bugs get &ldquo;reblessed&rdquo; into the new expected values.</strong></div>
+<p>Once the agent can say, with confidence, &ldquo;this failure was caused by PR #1222, which intentionally changed the solver; here is a one-click rebless PR,&rdquo; the easiest path becomes approving it. Over time this leads to:</p>
+<ul>
+  <li><strong>Automation bias.</strong> Reviewers trust a fluent, well-cited explanation and stop checking whether the new value is physically correct.</li>
+  <li><strong>Baseline drift.</strong> Each rebless resets the expected values. A real bug that gets blessed is now hidden from every future test.</li>
+  <li><strong>Losing the reason for each change.</strong> &ldquo;Why did this value change?&rdquo; used to be answered by a human. Now the answer is model-generated and may only sound plausible.</li>
+</ul>
+<p>A related risk is <strong>blaming the wrong person.</strong> The agent links a failure to the most plausible PR in the commit range. If it&rsquo;s wrong, especially about a newer or outside contributor, the dashboard looks authoritative and that developer takes the blame.</p>
+
+<h2>4. Improvements through three lenses</h2>
+<h3>Technology centered (data sources, algorithm design)</h3>
+<ul>
+  <li>Make evidence the default. A cause counts only if the model actually read the diff. (We already have a <code>/code</code> mode that forces this.) Show confidence, and list the alternative suspects, not just the top one.</li>
+  <li>Before blaming any PR, separate code causes from environment causes: compiler or module changes, machine noise, flaky tests.</li>
+  <li>Add guardrails based on how big and how widespread the change is. Refuse to propose a rebless when the change is large, affects many tests, or touches a test that has been marked &ldquo;science-critical&rdquo;; send those to a human.</li>
+  <li>Never write anything automatically. Every write goes through an approval gate, and every rebless records the PR it relates to, the old and new values, and why.</li>
+  <li>Measure accuracy against cases where we know the true cause (e.g., the blake humboldt test failure caused by Albany PR #1222) before trusting it on new cases.</li>
+</ul>
+<h3>User centered (stakeholders in the process)</h3>
+<ul>
+  <li>Write the agent&rsquo;s output as a hypothesis for the PR author to confirm, not a verdict. Let developers dispute the attribution, and track how often it&rsquo;s wrong.</li>
+  <li>Have domain scientists or test owners label which tests support published or production results. Those tests need sign-off from someone who understands the physics, not just a code reviewer.</li>
+  <li>Send a changelog of expected-value changes to downstream users, so they know when results across versions stop being comparable.</li>
+  <li>Design the interface so the reviewer has to engage: show the physical quantity and how far it moved, and ask &ldquo;is this change expected?&rdquo; instead of offering one-click approval.</li>
+</ul>
+<h3>Organization centered (teams, processes, funding)</h3>
+<ul>
+  <li>Name an owner for each test suite who is accountable for reblesses, and keep a standing rule: the agent proposes, humans decide.</li>
+  <li>Audit approved reblesses regularly (e.g., each quarter) to catch drift and rubber-stamping.</li>
+  <li>Keep data and cost under control. Only public repo data and test results go to LLM providers, there&rsquo;s a budget cap, and nothing sensitive or export-controlled is sent.</li>
+  <li>Plan for maintenance after the class ends: documentation, tests, and a clear handoff, so the agent doesn&rsquo;t become an unmaintained tool people trust blindly.</li>
+</ul>
+
+<h2>5. Summary: biggest consequence and mitigations</h2>
+<p><strong>Biggest potential unintended consequence:</strong> The agent explains failures convincingly and makes reblessing easy, so reviewers approve without real checks. Real bugs become the new expected values, and every later test hides them. Wrong blame on individual developers is a second risk.</p>
+<p><strong>Mitigations:</strong></p>
+<ol>
+  <li>Humans approve every write; the agent never reblesses on its own.</li>
+  <li>A cause counts only if the agent read the code diff, and every answer shows confidence and alternative causes.</li>
+  <li>Large, widespread, or science-critical changes are sent to the test owner or a domain scientist.</li>
+  <li>Every rebless records the related PR, the old and new values, and a reason written by a human.</li>
+  <li>The interface asks the reviewer to judge the physics instead of offering a one-click approve.</li>
+  <li>Attributions are hypotheses the developer can dispute, and we track how often they&rsquo;re wrong.</li>
+  <li>Regular audits of reblesses, plus a changelog of expected-value changes for downstream users.</li>
+</ol>
+</body>
+</html>
