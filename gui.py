@@ -23,8 +23,8 @@ from nicegui import app, run, ui
 
 import gui_i18n
 import gui_render as gr
-from agent import (Agent, add_common_args, describe_error, describe_spec, free_quota, load_dotenv, make_router,
-                   missing_keys, model_menu, parse_date, switch_prompt)
+from agent import (Agent, add_common_args, cost_report, describe_error, describe_spec, free_quota, load_dotenv,
+                   make_router, missing_keys, model_menu, parse_date, switch_prompt)
 from llm import MissingKey, parse_model_ref
 from events import Answer, Notice, ToolResult, ToolStart
 from gui_i18n import t as tr
@@ -37,6 +37,10 @@ CSS = """
 .answer-md table { border-collapse: collapse; font-size: 0.85rem; display: block; overflow-x: auto; }
 .answer-md th, .answer-md td { border: 1px solid #ddd; padding: 2px 8px; }
 .answer-md pre { white-space: pre-wrap; }
+.answer-md h1 { font-size: 1.35rem; line-height: 1.3; margin: 0.6rem 0 0.4rem; }
+.answer-md h2 { font-size: 1.15rem; line-height: 1.3; margin: 0.5rem 0 0.3rem; }
+.answer-md h3, .answer-md h4 { font-size: 1rem; margin: 0.4rem 0 0.2rem; }
+.cost-report { font-size: 0.75rem; white-space: pre; overflow-x: auto; }
 .tool-exp .q-item { min-height: 32px; padding: 0 4px; }
 .tool-exp .q-item__label { font-family: ui-monospace, monospace; font-size: 0.8rem; }
 .code-exp .q-item__label { font-family: ui-monospace, monospace; font-size: 0.8rem; }
@@ -147,6 +151,8 @@ class Page:
             with self.usage:
                 self.usage_tip = ui.tooltip("no LLM calls")
             self.show_usage(None)
+            ui.button(icon="payments", on_click=self.show_costs).props("flat round color=white dense") \
+                .tooltip(tr("tip_costs"))
             ui.button(tr("lang_button"), on_click=self.toggle_lang).props("flat dense color=white no-caps") \
                 .tooltip(tr("tip_lang"))
             ui.button(icon="dark_mode", on_click=dark.toggle).props("flat round color=white dense") \
@@ -447,6 +453,17 @@ class Page:
                            f"session ${sum(t['cost'] for t in totals):.4f}")
         if before is not None:
             self.usage_tip.text = f"last question ({self.router.last_model}): {self.router.usage_line(before)}"
+
+    def show_costs(self) -> None:
+        sid = self.router.session_id
+        with ui.dialog() as dialog, ui.card().classes("max-w-6xl w-full"):
+            ui.label(tr("costs_title")).classes("font-medium")
+            for text in ([cost_report(self.store, session_id=sid)] if sid else []) + \
+                    [cost_report(self.store, days=1, title=tr("costs_24h")), cost_report(self.store)]:
+                ui.label(text).classes("cost-report font-mono w-full")
+            ui.label(tr("costs_note")).classes("text-xs text-grey-7")
+            ui.button(tr("close"), on_click=dialog.close).props("flat")
+        dialog.open()
 
     def scroll(self) -> None:
         # after the browser has rendered the new elements

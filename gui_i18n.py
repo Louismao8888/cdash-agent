@@ -28,6 +28,14 @@ STRINGS: dict[str, tuple[str, str]] = {
     "tip_model": ("Model that answers questions. 🔒 = its key is missing. Type provider:id for any other model.",
                   "回答问题的模型。🔒 = 缺少对应的 key。也可以输入 provider:id 使用其他模型。"),
     "switch_title": ("Switch to a paid model?", "切换到付费模型？"),
+    "tip_costs": ("Cost per API and model", "各 API / 模型的费用"),
+    "costs_title": ("Cost by API", "各 API 的费用"),
+    "costs_24h": ("last 24 hours", "最近 24 小时"),
+    "costs_note": ("OpenRouter reports the cost of each call. Stanford gateway costs are estimated from tokens with "
+                   "list prices (est.); unknown models are priced high on purpose.",
+                   "OpenRouter 的费用是它返回的实际值；Stanford 的费用按 token 数和标价估算（est.），"
+                   "价格表里没有的模型故意按高价算。"),
+    "close": ("Close", "关闭"),
     "switch_ok": ("Switch", "切换"),
     "switched": ("Now using {model}; the conversation is kept.", "已切换到 {model}，对话保留。"),
     "intro": ("Ask a question, or open an incident from the sidebar. With “Read code” on, the model must read a code "

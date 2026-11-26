@@ -27,6 +27,7 @@ REPL commands (the ones marked * run without any LLM call):
     /pending          * actions proposed by the model;     /approve N, /reject N [REASON]
     /usage            * token use and cost by role;        /profile        * models in use
     /model [ROLE] [REF] * show or switch a role's model (asks before a paid one); /models * list choices
+    /costs [DAYS]     * cost per API (provider) and model, with the average cost per question (default: all time)
     /reset              clear the conversation;            /quota          free-model requests left
     /quit
 """
@@ -248,12 +249,16 @@ class Agent:
         an events.Answer at the end; the return value is the answer as plain text."""
         start = len(self.messages)
         emit = on_event or (lambda e: None)
+        self._n_questions = getattr(self, "_n_questions", 0) + 1
+        self.router.question = f"{self.router.session_id}:{self._n_questions}"
         try:
             answer = self._ask(question, emit, require_code)
         except BaseException:
             # Drop the partial turn (e.g. tool_calls without results) so the next question starts clean.
             del self.messages[start:]
             raise
+        finally:
+            self.router.question = None   # later calls (e.g. the end-of-session summary) belong to no question
         emit(answer)
         return answer.as_text()
 
@@ -541,6 +546,39 @@ def switch_prompt(router: ModelRouter, role: str, new: ModelSpec) -> str | None:
             f"spending stops at {router.budget_line()}.")
 
 
+def cost_report(store: Store, session_id: int | None = None, days: int | None = None, title: str | None = None) -> str:
+    """Cost per API (provider) and model: questions, calls, tokens, cost and cost per question.
+    OpenRouter reports its cost; Stanford's is estimated from tokens (marked 'est.')."""
+    since = None
+    if days:
+        since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+    rows = store.usage_by_provider(session_id=session_id, since_iso=since)
+    scope = title or ("this session" if session_id else f"last {days} days" if days else "all time")
+    if not rows:
+        return f"Cost by API ({scope}): no LLM calls."
+    out = [f"Cost by API ({scope}):",
+           f"{'provider':11} {'model':42} {'questions':>9} {'calls':>6} {'input (cached)':>20} {'output':>8} "
+           f"{'cost':>10} {'per question':>12}"]
+    for r in rows:
+        est = " est." if r["estimated"] else "     "
+        per_q = f"${r['cost'] / r['questions']:.4f}" if r["questions"] else "-"
+        out.append(f"{r['provider'] or '?':11} {r['model'][:42]:42} {r['questions'] or '-':>9} {r['calls']:>6} "
+                   f"{(str(r['prompt'] or 0) + ' (' + str(r['cached'] or 0) + ')'):>20} {r['completion'] or 0:>8} "
+                   f"${r['cost']:>8.4f}{est} {per_q:>12}")
+    totals = store.usage_by_provider(session_id=session_id, since_iso=since, by_model=False)
+    def total(t: dict) -> str:
+        name = PROVIDERS[t["provider"]][2] if t["provider"] in PROVIDERS else str(t["provider"])
+        est = " (estimated)" if t["estimated"] else ""
+        n = t["questions"]
+        qs = f"{n} question{'s' if n != 1 else ''}" if n else "questions not tracked"
+        return f"{name} ${t['cost']:.4f}{est}, {qs}"
+
+    out.append("total: " + " | ".join(total(t) for t in totals))
+    if any(not r["questions"] for r in rows):
+        out.append("(questions are counted for calls made since 2026-11-25; '-' = older calls)")
+    return "\n".join(out)
+
+
 def model_menu() -> list[tuple[str, bool]]:
     """MODEL_CHOICES with whether the provider's key is present."""
     return [(ref, bool(provider_key(ref.partition(":")[0]))) for ref in MODEL_CHOICES]
@@ -684,6 +722,9 @@ def main(argv=None) -> int:
                                 f"{r['cached']})  out {r['completion']}  ${r['cost']:.4f}" for r in rows) or "No LLM calls yet.")
                 print(f"session ${store.spent(session_id=session_id):.4f}; today (UTC) "
                       f"${store.spent(since_iso=datetime.now(timezone.utc).strftime('%Y-%m-%dT00:00:00')):.4f}")
+                print(cost_report(store, session_id=session_id))
+            elif cmd == "/costs":
+                print(cost_report(store, days=int(rest) if rest else None))
             elif cmd == "/profile":
                 for role, s in router.specs.items():
                     print(f"{role:12} {describe_spec(s)}  fallbacks={s.fallbacks}")

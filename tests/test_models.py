@@ -115,3 +115,41 @@ def test_make_router_and_missing_keys(store, monkeypatch):
     assert agent_mod.missing_keys(r) == ["STANFORD_AI_API_KEY"]
     assert agent_mod.missing_keys(r, ["subcall"]) == []
     assert set(PROFILES["stanford"]) == {"orchestrator", "subcall", "summarizer"}
+
+
+def test_costs_recorded_per_provider_and_question(ds, store, repos, fake_llm, keys):
+    import datetime as _dt
+    client = fake_llm([("text", "a"), ("text", "b"), ("text", "c")],
+                      usage={"prompt": 100_000, "completion": 10_000, "cached": 0, "cost": 0.01})
+    r = ModelRouter("free", client=client, store=store, session_id=store.start_session("free"))
+    a = agent_mod.Agent(ds, _dt.date(2026, 10, 7), r, store, repos)
+    a.ask("one")                                                              # openrouter, reported cost
+    r.set_model("orchestrator", parse_model_ref("stanford:claude-haiku-4-5"))
+    a.ask("two")
+    a.ask("three")
+    rows = {x["provider"]: x for x in store.usage_by_provider(session_id=r.session_id, by_model=False)}
+    assert rows["openrouter"]["questions"] == 1 and rows["openrouter"]["estimated"] == 0
+    assert rows["openrouter"]["cost"] == pytest.approx(0.01)                  # OpenRouter's own number is kept
+    assert rows["stanford"]["questions"] == 2
+    # the fake reports a cost, and a reported cost wins over the estimate (so not marked estimated)
+    assert rows["stanford"]["cost"] == pytest.approx(0.02) and rows["stanford"]["estimated"] == 0
+    assert r.question is None                                                 # cleared after each question
+    report = agent_mod.cost_report(store, session_id=r.session_id)
+    assert "stanford" in report and "claude-haiku-4-5" in report and "2 questions" in report
+    assert "$0.0100" in report                                                # $0.02 / 2 questions
+
+
+def test_old_usage_rows_get_a_provider(tmp_path):
+    import sqlite3
+    from store import Store
+    db = tmp_path / "old.db"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE llm_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, session_id INTEGER, "
+                "role TEXT, model TEXT, prompt INTEGER, completion INTEGER, cached INTEGER, cache_write INTEGER, "
+                "reasoning INTEGER, cost REAL)")
+    con.execute("INSERT INTO llm_usage (model, cost) VALUES ('anthropic/claude-haiku-4.5', 0.1), "
+                "('claude-opus-5-5', 0.9)")
+    con.commit()
+    con.close()
+    rows = {r["provider"]: r for r in Store(db).usage_by_provider(by_model=False)}
+    assert rows["openrouter"]["estimated"] == 0 and rows["stanford"]["estimated"] == 1

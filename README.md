@@ -42,6 +42,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | `/pending`、`/approve N`、`/reject N` * | 模型提出的写操作（需要人批准才执行；目前还没有写工具） |
 | `/usage`、`/profile` * | 按角色统计的 token 和费用 / 当前用的模型 |
 | `/model [ROLE] [REF]` * | 不带参数：显示每个角色用的模型。`/model stanford:claude-opus-5-5` 切换 orchestrator，`/model subcall stanford:claude-haiku-4-5` 切换其他角色。换成付费模型前会先问 y/N。对话保留 |
+| `/costs [DAYS]` * | 各 API（provider）和模型的费用：问题数、调用数、token、费用、平均每个问题的费用。不带参数是全部历史，`/costs 7` 是最近 7 天。`/usage` 末尾也会列出本次会话的这张表 |
 | `/models [live]` * | 推荐的模型列表；`live` 另外列出 Stanford key 实际能用的全部模型 |
 | `/date D`、`/refresh` | 切换日期（对话保留）/ 重新抓取当天数据 |
 | `/reset`、`/quota`、`/quit` | 清空对话 / 免费额度 / 退出 |
@@ -51,6 +52,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 `gui.py`（NiceGUI）和 REPL 用同一个 `Agent`，所有浏览器标签页共享一个对话。
 
 - **选模型**：页面顶部的下拉框决定由哪个模型回答问题。🔒 表示缺少对应的 key；也可以直接输入任意 `provider:id`。选付费模型会先弹出确认框，取消就保持原来的模型。模型正在回答时不能切换。
+- **费用**：顶部 💳 按钮打开“各 API 的费用”：本次会话、最近 24 小时、全部历史，按 provider 和模型列出（和 `/costs` 相同）。
 - **左侧栏**（不调用模型）：当天新失败、按状态筛选的 incident 列表、待批准的操作。点开一个 incident 会显示每个测试的计算值/期望值/超出容差倍数、commit 对，并提供“调查代码”“问 agent 原因”“确认原因”“忽略”按钮。
 - **提问**：模型工作时，每次工具调用都实时显示成一行（转圈 → ✓），点开能看到结构化的结果卡片：diff 按文件折叠并高亮，PR 卡片显示信号标签，incident 显示比较表。“读代码”开关等同于 `/code`。
 - **回答**：模型用 `final_answer` 工具交回答案，GUI 把它显示成结论卡片（摘要、置信度、提议的原因、需要人来决定的事、证据链接、确认按钮），下面是 Markdown 正文。模型如果直接回文字，就只显示正文；正文里超过 8 行的代码块默认折叠，CDash / GitHub 链接显示成带图标的标签，Markdown 经过 sanitize。
@@ -83,6 +85,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - 没有备用模型；推理强度默认不开（对 Claude 来说会打开 extended thinking，更贵），`--effort` 会以 `reasoning_effort` 发出去。Claude 模型同样加 `cache_control`，实测缓存生效。
 - 在 Claude Code 的 sandbox 里，OpenAI SDK 连不上 OpenRouter 和 Stanford，要在 sandbox 外运行；自己的终端里没有这个问题。
 
+- **费用记录**：每次调用都在 `data/agent.db` 的 `llm_usage` 里记下 provider、模型、token、费用、费用是否为估算，以及属于哪个问题，所以可以按 API 比较“每个问题花多少钱”。2026-11-25 之前的记录没有问题编号，表里显示 `-`。
 - 付费模型（两个 provider 合计）有上限：每次会话 `--session-budget`（默认 $2），每个 UTC 日 `--daily-budget`（默认 $5），超过就停下并提示。每次调用都记在 `data/agent.db`。
 - 对 `anthropic/` 和 `google/gemini` 模型，system prompt 和最新的用户消息会加 `cache_control`，多轮工具调用时前缀走缓存。
 - `--model provider:id` / `--effort` 可以覆盖 orchestrator 的模型和推理强度（也可以设环境变量 `AGENT_MODEL` / `AGENT_PROFILE`）。

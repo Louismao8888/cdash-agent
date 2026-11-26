@@ -8,7 +8,7 @@ Tables
     sessions         one row per REPL session, with the compacted conversation summary
     decisions        human decisions (approve/reject/explain/dismiss) with reason
     pending_actions  write actions proposed by the model, waiting for a human /approve
-    llm_usage        one row per LLM call: role, model, tokens, cost
+    llm_usage        one row per LLM call: provider, role, model, tokens, cost (estimated or reported), question tag
     http_cache       GitHub API responses (ETag-validated)
 """
 
@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS pending_actions (
     session_id INTEGER, created_at TEXT, decided_at TEXT, result TEXT);
 CREATE TABLE IF NOT EXISTS llm_usage (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, session_id INTEGER, role TEXT, model TEXT,
-    prompt INTEGER, completion INTEGER, cached INTEGER, cache_write INTEGER, reasoning INTEGER, cost REAL);
+    prompt INTEGER, completion INTEGER, cached INTEGER, cache_write INTEGER, reasoning INTEGER, cost REAL,
+    provider TEXT, estimated INTEGER DEFAULT 0, question TEXT);
 CREATE TABLE IF NOT EXISTS http_cache (url TEXT PRIMARY KEY, etag TEXT, body TEXT, fetched_at REAL);
 """
 
@@ -67,11 +68,19 @@ class Store:
         self.db.commit()
 
     def _migrate(self) -> None:
-        cols = {t: {r["name"] for r in self.db.execute(f"PRAGMA table_info({t})")} for t in ("sessions", "incidents")}
+        cols = {t: {r["name"] for r in self.db.execute(f"PRAGMA table_info({t})")}
+                for t in ("sessions", "incidents", "llm_usage")}
         if "evidence_version" not in cols["sessions"]:
             self.db.execute("ALTER TABLE sessions ADD COLUMN evidence_version TEXT")
         if "conclusion_version" not in cols["incidents"]:
             self.db.execute("ALTER TABLE incidents ADD COLUMN conclusion_version TEXT")
+        for col, decl in (("provider", "TEXT"), ("estimated", "INTEGER DEFAULT 0"), ("question", "TEXT")):
+            if col not in cols["llm_usage"]:
+                self.db.execute(f"ALTER TABLE llm_usage ADD COLUMN {col} {decl}")
+        # Rows from before providers existed: OpenRouter ids have a vendor prefix, Stanford ids do not.
+        self.db.execute("UPDATE llm_usage SET provider = CASE WHEN model LIKE '%/%' THEN 'openrouter' "
+                        "ELSE 'stanford' END WHERE provider IS NULL")
+        self.db.execute("UPDATE llm_usage SET estimated = 1 WHERE provider = 'stanford' AND estimated IS NOT 1")
         self.db.commit()
 
     def _q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
@@ -213,11 +222,29 @@ class Store:
 
     # ---- usage ledger -------------------------------------------------------------------
 
-    def record_usage(self, session_id: int | None, role: str, model: str, u: dict) -> None:
+    def record_usage(self, session_id: int | None, role: str, model: str, u: dict, provider: str = "openrouter",
+                     question: str | None = None) -> None:
         self._x("INSERT INTO llm_usage (ts, session_id, role, model, prompt, completion, cached, cache_write, "
-                "reasoning, cost) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "reasoning, cost, provider, estimated, question) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (now_iso(), session_id, role, model, u.get("prompt", 0), u.get("completion", 0), u.get("cached", 0),
-                 u.get("cache_write", 0), u.get("reasoning", 0), u.get("cost", 0.0)))
+                 u.get("cache_write", 0), u.get("reasoning", 0), u.get("cost", 0.0), provider,
+                 1 if u.get("estimated") else 0, question))
+
+    def usage_by_provider(self, session_id: int | None = None, since_iso: str | None = None,
+                          by_model: bool = True) -> list[dict]:
+        """Cost per provider (and model): calls, questions answered, tokens, cost, whether the cost is estimated."""
+        group = "provider, model" if by_model else "provider"
+        sql = (f"SELECT {group}, COUNT(*) AS calls, COUNT(DISTINCT question) AS questions, "
+               "SUM(prompt) AS prompt, SUM(cached) AS cached, SUM(completion) AS completion, "
+               "COALESCE(SUM(cost), 0) AS cost, MAX(estimated) AS estimated FROM llm_usage WHERE 1=1")
+        args: list = []
+        if session_id is not None:
+            sql += " AND session_id=?"
+            args.append(session_id)
+        if since_iso:
+            sql += " AND ts >= ?"
+            args.append(since_iso)
+        return [dict(r) for r in self._q(sql + f" GROUP BY {group} ORDER BY cost DESC, calls DESC", tuple(args))]
 
     def spent(self, session_id: int | None = None, since_iso: str | None = None) -> float:
         sql, args = "SELECT COALESCE(SUM(cost), 0) AS c FROM llm_usage WHERE 1=1", []

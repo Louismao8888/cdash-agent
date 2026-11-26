@@ -247,6 +247,7 @@ class ModelRouter:
             os.environ.get("AGENT_DAILY_BUDGET_USD", "5"))
         self.last_model: str | None = None
         self.last_provider: str | None = None
+        self.question: str | None = None   # tag of the question being answered (set by Agent.ask), for cost reports
         self.totals: dict[str, dict] = {}
 
     def client_for(self, provider: str) -> LLMClient:
@@ -312,7 +313,7 @@ class ModelRouter:
             raise BudgetExceeded(f"daily budget ${self.daily_budget:.2f} used up (${d_spent:.4f} since 00:00 UTC); "
                                  "raise --daily-budget or switch to --profile free")
 
-    def _record(self, role: str, model: str | None, usage: dict) -> None:
+    def _record(self, role: str, model: str | None, usage: dict, provider: str = "openrouter") -> None:
         t = self.totals.setdefault(role, {"calls": 0, "prompt": 0, "completion": 0, "cached": 0, "cost": 0.0})
         t["calls"] += 1
         for k in ("prompt", "completion", "cached"):
@@ -320,7 +321,8 @@ class ModelRouter:
         t["cost"] += usage.get("cost", 0.0)
         t["estimated"] = t.get("estimated", False) or bool(usage.get("estimated"))
         if self.store is not None:
-            self.store.record_usage(self.session_id, role, model or "?", usage)
+            self.store.record_usage(self.session_id, role, model or "?", usage, provider=provider,
+                                    question=self.question)
 
     def chat(self, role: str, messages: list[dict], tools: list[dict] | None = None,
              tool_choice: str | None = None) -> ChatResult:
@@ -332,7 +334,7 @@ class ModelRouter:
         res.usage = self._priced(spec, res.usage)
         self.last_model = res.model or spec.id
         self.last_provider = spec.provider
-        self._record(role, self.last_model, res.usage)
+        self._record(role, self.last_model, res.usage, spec.provider)
         return res
 
     def call_json(self, role: str, system: str, user: str, schema: type[pydantic.BaseModel],
@@ -355,7 +357,7 @@ class ModelRouter:
         for _ in range(retries + 1):
             res = self.client_for(spec.provider).chat(spec.id, messages, max_tokens=spec.max_tokens,
                                                       extra_body=extra, response_format=response_format)
-            self._record(role, res.model or spec.id, self._priced(spec, res.usage))
+            self._record(role, res.model or spec.id, self._priced(spec, res.usage), spec.provider)
             try:
                 return schema.model_validate(_extract_json(res.text or ""))
             except (ValueError, pydantic.ValidationError) as exc:
