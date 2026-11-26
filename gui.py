@@ -163,6 +163,8 @@ class Page:
         with ui.left_drawer(value=True).classes("gap-2 p-3").props("width=330 bordered") as self.drawer:
             ui.button(tr("new_failures_btn"), icon="new_releases", on_click=self.new_failures) \
                 .props("unelevated").classes("w-full")
+            ui.button(tr("perf_btn"), icon="speed", on_click=self.perf_regressions) \
+                .props("outline").classes("w-full").tooltip(tr("perf_tip"))
             with ui.row().classes("w-full items-center"):
                 ui.label("Incidents").classes("font-medium")
                 ui.space()
@@ -286,6 +288,9 @@ class Page:
         d = self.agent.day.isoformat()
         await self.run_tool_card(("card_new_failures", {"day": d}), "new_releases", "new_failures", day=d,
                                  lookback_days=self.lookback, limit=40)
+
+    async def perf_regressions(self) -> None:
+        await self.run_tool_card(("card_perf", {}), "speed", "perf_regressions", limit=25)
 
     async def open_incident(self, incident_id: str) -> None:
         await self.run_tool_card(("card_incident", {"id": incident_id}), "report", "get_incident",
@@ -487,7 +492,8 @@ def main(argv=None) -> None:
     has_llm = not missing_keys(router)
     if has_llm:
         router.session_id = store.start_session(args.profile)
-    agent = Agent(ds, parse_date(args.date), router, store, repos, perf, lookback=args.lookback)
+    agent = Agent(ds, parse_date(args.date), router, store, repos, perf, lookback=args.lookback,
+                  perf_events_path=args.perf_events)
     shared = Shared(agent, api_key, args.lookback)
     print(f"Orchestrator: {describe_spec(router.spec('orchestrator'))} (change it in the page header)")
     if api_key and router.spec("orchestrator").free:

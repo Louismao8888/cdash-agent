@@ -15,6 +15,7 @@ from datetime import date
 from typing import Literal
 
 import investigate as inv
+import perfregress
 import regress
 import testdefs
 from daydata import clip, short_build_name
@@ -40,6 +41,10 @@ def make_triage_tools(state: dict) -> list[Tool]:
     def _about_other_build(inc: dict, cause: str) -> str | None:
         """What other build or site the cause names, when it names builds or sites of the incident's day(s) but none
         of the incident's own (a cause for build B stored on an incident of build A misleads later sessions)."""
+        if inc["kind"].startswith("perf_"):
+            # Perf incidents are about machines, not CDash builds (their nights may be years old).
+            sites = {s for s in perfregress.SITE_DIRS if _mentions(cause, s) or _mentions(cause, s.split(".")[0])}
+            return "site " + ", ".join(sorted(sites)) if sites and inc["site"] not in sites else None
         own_ids = {r["build_id"] for t in inc["transitions"] for r in (t["first_fail"], t.get("last_pass")) if r}
         builds, sites = {}, set()
         for d in {t["first_fail"]["day"] for t in inc["transitions"]}:
@@ -64,6 +69,10 @@ def make_triage_tools(state: dict) -> list[Tool]:
 
     def incident(incident_id: str) -> dict | None:
         inc = store.incident(incident_id)
+        if inc is not None and inc["kind"].startswith("perf_"):
+            from tools_perf import refresh_if_stale
+
+            return refresh_if_stale(state, inc)
         if inc is None and (d := _day_of_incident(incident_id)):
             scan(d, state.get("lookback", 7))
             inc = store.incident(incident_id)
@@ -126,8 +135,11 @@ def make_triage_tools(state: dict) -> list[Tool]:
         """
         inc = incident(incident_id)
         if inc is None:
-            return f"No incident {incident_id}. Use new_failures(day) to find incidents."
+            return (f"No incident {incident_id}. Use new_failures(day) to find failure incidents, perf_regressions() "
+                    "for performance incidents (ids P...).")
         state["display"] = {"kind": "incident", "incident": inc}
+        if inc["kind"].startswith("perf_"):
+            return clip(perfregress.render_incident(inc, max_tests))
         return clip(regress.render_incident(inc, max_tests))
 
     @tool
@@ -157,8 +169,12 @@ def make_triage_tools(state: dict) -> list[Tool]:
         """
         inc = incident(incident_id)
         if inc is None:
-            return f"No incident {incident_id}. Use new_failures(day) first."
-        ev = inv.investigate(inc, ds, state["repos"], store, refresh=refresh)
+            return f"No incident {incident_id}. Use new_failures(day) or perf_regressions() first."
+        perf = inc["kind"].startswith("perf_")
+        if perf:
+            ev = perfregress.investigate(inc, state["repos"], store, refresh=refresh)
+        else:
+            ev = inv.investigate(inc, ds, state["repos"], store, refresh=refresh)
         for name in ("albany", "trilinos"):
             c = ev["code"][name]
             if c.get("from_full") and c.get("to_full"):
@@ -168,9 +184,11 @@ def make_triage_tools(state: dict) -> list[Tool]:
         if pt.get("from") and pt.get("to") and pt["from"] != pt["to"]:
             state.setdefault("ranges", {})["ali-perf-tests"] = (pt["from"], pt["to"])
             state["code_ranges_found"] = True
-        text = inv.render(ev)
+        text = perfregress.render_investigation(ev) if perf else inv.render(ev)
         state["display"] = display = {"kind": "investigation", "evidence": ev, "judgements": []}
-        if judge and state.get("router") is not None:
+        if judge and perf:
+            text += "\n\n(judge=true is not available for perf incidents: the sub-call rates PRs against test failures.)"
+        elif judge and state.get("router") is not None:
             js = inv.judge(ev, state["repos"], state["router"])
             display["judgements"] = js
             state.setdefault("judgements", []).extend(js)   # shown to the user under the answer (agent.py)

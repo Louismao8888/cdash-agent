@@ -19,7 +19,8 @@ REPL commands (the ones marked * run without any LLM call):
     /new [DATE]       * new PASSED->FAILED failures, grouped into incidents
     /incidents [STATUS]* stored incidents (open | explained | needs-human | dismissed | all)
     /incident ID      * one incident in full
-    /investigate ID   * commits/PRs/files behind an incident
+    /investigate ID   * commits/PRs/files behind an incident (failure I... or perf P...)
+    /perf [SINCE [UNTIL]] * performance regressions of passing tests (detector events), as perf incidents
     /code QUESTION      ask, but the model must read the code change (show_diff) before answering
     /resolve ID [TEXT]* confirm the cause (marks the incident explained; default: the agent's proposed conclusion)
     /dismiss ID REASON* mark an incident as not worth action
@@ -59,6 +60,7 @@ from perfdata import PerfData
 from repos import Repos
 from store import Store
 from tools import Tool, make_tools
+from tools_perf import make_perf_tools
 from tools_triage import ANSWER_DELIVERED, make_triage_tools
 
 MAX_STEPS = 12  # tool-call rounds per question; the last round forces a text answer
@@ -110,6 +112,25 @@ and `incident_id` (this stores your proposed cause as needs-human; only the user
 Never claim a test should be "reblessed" (reference values updated) as a fact: present the evidence and \
 recommend it for human review. A small difference can still be a real bug. You cannot run code.
 
+Performance regressions of PASSED tests (perf incidents, ids P...):
+- A separate deterministic change-point detector reports timer shifts in the nightly timer series of the perf tests \
+(github.com/sandialabs/ali-perf-data, one ctest-YYYYMMDD.json per machine and night). perf_regressions(...) aligns its \
+events to runs and commits and groups them into perf incidents (same machine, direction and commit range); \
+get_incident, investigate, final_answer, /resolve and /dismiss work on them as on failure incidents.
+- Workflow: perf_regressions -> get_incident(P...) -> investigate(P...) -> perf_series(case, timer, around) to see \
+where the level changed (one step or several, which night's commits) -> show_diff on the top suspects that touch the \
+timer's code (fill: Albany evaluators, Phalanx, Sacado, Kokkos; preconditioner: MueLu, FROSch (shylu), Ifpack2; \
+linear solve: Belos, NOX, the preconditioner packages) -> final_answer.
+- Reason explicitly: first check the change is real (the measured change agrees with the detector and is larger \
+than the night-to-night noise in perf_series); a transient blip that returned to baseline is not a code change; \
+"faster" may be an intended optimization and is still worth reporting; check whether the end-to-end total time moved \
+or only one timer; if no code changed, look at the compiler, machine and ali-perf-tests inputs; several cases or \
+timers moving together on the same nights point to one common cause. The change point is uncertain by the detector \
+window, so every commit in the range is a candidate: rank them, and recommend a rerun or bisect for confirmation. \
+Use the "largest step" night: the commits that reached the machine exactly that night are the strongest candidates, \
+and a PR merged after it cannot have caused that step. Do not claim high confidence without reading the diff. \
+Events labelled "unreviewed" are automatic labels: say so. Reference values ("rebless") do not apply to timings.
+
 General:
 - Ground every claim in tool results. Do not guess ids, commits, PR numbers or values; look them up.
 - Prefer the narrowest query; never repeat a call with the same arguments.
@@ -140,7 +161,8 @@ CODE_SOFT_NUDGE = ("[code mode] You have not read any code diff. If the question
                    "broke, call investigate on the incident and then show_diff before answering. If the question does "
                    "not involve a code change, do not read code: answer the question itself directly now.")
 # Tools whose output is derived evidence: their results in the history expire when the evidence version changes.
-EVIDENCE_TOOLS = {"new_failures", "get_incident", "get_transition", "investigate", "test_definition", "list_incidents"}
+EVIDENCE_TOOLS = {"new_failures", "get_incident", "get_transition", "investigate", "test_definition", "list_incidents",
+                  "perf_regressions"}
 
 FINAL_ROUND_PROMPT = ("Tool or time budget for this question is used up. Do not call any tools and do not write "
                       "<tool_call> markup. Write the final answer now from the tool results above, and say "
@@ -149,14 +171,15 @@ FINAL_ROUND_PROMPT = ("Tool or time budget for this question is used up. Do not 
 
 class Agent:
     def __init__(self, ds: DayStore, day: date, router: ModelRouter, store: Store, repos: Repos,
-                 perf: PerfData | None = None, memory: SessionMemory | None = None, lookback: int = 7):
+                 perf: PerfData | None = None, memory: SessionMemory | None = None, lookback: int = 7,
+                 perf_events_path: Path | None = None):
         self.ds, self.router, self.store = ds, router, store
         self.version = inv.evidence_version()
         self.memory = memory or SessionMemory(store, router, router.session_id, version=self.version)
 
         self.state = {"ds": ds, "store": store, "repos": repos, "perf": perf, "router": router,
-                      "date": day, "day": ds.day(day), "lookback": lookback}
-        tools = make_tools(self.state) + make_triage_tools(self.state)
+                      "date": day, "day": ds.day(day), "lookback": lookback, "perf_events_path": perf_events_path}
+        tools = make_tools(self.state) + make_triage_tools(self.state) + make_perf_tools(self.state)
         self.tools: dict[str, Tool] = {t.name: t for t in tools}
         self.tool_specs = [t.spec() for t in self.tools.values()]
         self.messages: list[dict] = []
@@ -556,6 +579,24 @@ def triage_report(ds: DayStore, d: date, store: Store, repos: Repos, perf: PerfD
     return "\n".join(out)
 
 
+def perf_report(store: Store, repos: Repos, events_path: Path | None, since: str | None, until: str | None,
+                investigate_all: bool = True) -> str:
+    """Deterministic performance report: detector events -> perf incidents -> code evidence (no LLM)."""
+    import perfregress
+    from tools_perf import scan
+
+    state = {"store": store, "repos": repos, "perf_events_path": events_path}
+    r = scan(state, since, until, limit=10_000)
+    if not r["events"]:
+        return "Data warning: no detector events loaded (perf_events/*.jsonl)."
+    out = [perfregress.render_list(r["incidents"], r["unaligned"], len(r["aligned"]))]
+    for inc in r["incidents"]:
+        out.append("\n" + "=" * 100 + "\n" + perfregress.render_incident(store.incident(inc["id"]) or inc))
+        if investigate_all and inc["code_changed"] is not False:
+            out.append("\n" + perfregress.render_investigation(perfregress.investigate(inc, repos, store)))
+    return "\n".join(out)
+
+
 def add_common_args(p: argparse.ArgumentParser) -> None:
     """Options shared by the REPL (agent.py) and the GUI (gui.py)."""
     p.add_argument("--date", default="yesterday", help="YYYY-MM-DD, 'today' or 'yesterday' (default)")
@@ -572,6 +613,8 @@ def add_common_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--daily-budget", type=float, default=None, help="USD cap per UTC day for paid models (default 5)")
     p.add_argument("--lookback", type=int, default=7, help="days to search back for the last result (default 7)")
     p.add_argument("--offline", action="store_true", help="never touch the network; use cached data only")
+    p.add_argument("--perf-events", type=Path, default=None,
+                   help="detector events (perf-event/1 JSONL file or directory; default perf_events/)")
 
 
 def make_router(args, store: Store, session_id: int | None) -> ModelRouter:
@@ -648,6 +691,8 @@ def main(argv=None) -> int:
     add_common_args(p)
     p.add_argument("--triage", action="store_true", help="print the deterministic triage report for --date and exit")
     p.add_argument("--judge", action="store_true", help="with --triage: also rate top PRs with the sub-call model")
+    p.add_argument("--perf", nargs="*", metavar="DATE",
+                   help="with --triage: performance regressions instead of failures; optional SINCE [UNTIL]")
     p.add_argument("-q", "--question", help="ask one question and exit")
     p.add_argument("--code", action="store_true", help="with -q: require the model to read code diffs (show_diff)")
     args = p.parse_args(argv)
@@ -682,13 +727,16 @@ def main(argv=None) -> int:
         router.session_id = store.start_session(args.profile)
     session_id = router.session_id
 
+    if args.triage and args.perf is not None:
+        print(perf_report(store, repos, args.perf_events, *(args.perf + [None, None])[:2]))
+        return 0
     if args.triage:
         print(triage_report(ds, current, store, repos, perf, args.lookback, router=router if args.judge else None))
         if args.judge:
             print(f"\n[{router.usage_line()}]")
         return 0
 
-    agent = Agent(ds, current, router, store, repos, perf, lookback=args.lookback)
+    agent = Agent(ds, current, router, store, repos, perf, lookback=args.lookback, perf_events_path=args.perf_events)
 
     def show_event(e) -> None:
         if isinstance(e, ToolStart):
@@ -754,6 +802,9 @@ def main(argv=None) -> int:
                 print(agent.tools["list_incidents"].fn(status=rest or "open"))
             elif cmd == "/incident":
                 print(agent.tools["get_incident"].fn(incident_id=rest, max_tests=20))
+            elif cmd == "/perf":
+                since, until = (rest.split() + [None, None])[:2]
+                print(agent.tools["perf_regressions"].fn(since=since, until=until))
             elif cmd == "/investigate":
                 print(agent.tools["investigate"].fn(incident_id=rest))
             elif cmd == "/resolve":

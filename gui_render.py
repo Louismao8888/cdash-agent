@@ -308,7 +308,66 @@ def incident_view(inc: dict, actions: Actions) -> None:
         transition_view(t)
 
 
+def _pct(v) -> str:
+    return "-" if v is None else f"{v:+.1f}%"
+
+
+def _num(v) -> str:
+    return "-" if v is None else f"{v:.4g}"
+
+
+def perf_transition_view(t: dict) -> None:
+    """One detector event of a perf incident: before/after medians, last good / first bad night, profile."""
+    a = t["perf"]
+    e = a["event"]
+    site, _, name = t["key"][:3]
+    caption = f"{site} · {e['label']} {e['direction']} · " + (tr("perf_measured", pct=_pct(a.get("pct")))
+                                                              if a.get("ok") else tr("perf_not_aligned"))
+    with ui.expansion(name, caption=caption, icon="speed").classes("w-full").props("dense"):
+        if not a.get("ok"):
+            ui.label("; ".join(a.get("gaps") or [])).classes("text-xs text-red-8")
+            return
+        with ui.row().classes("gap-2 items-center"):
+            if a.get("agrees"):
+                chip(tr("perf_confirmed"), "check", "green-1", "green-9")
+            else:
+                chip(tr("perf_not_confirmed"), "help", "orange-1", "orange-9")
+            if not e["review"].get("reviewed"):
+                chip(tr("perf_unreviewed"), "smart_toy", "grey-3")
+            ui.label(tr("perf_window", s=e["window"]["start"], e=e["window"]["end"])).classes("text-xs text-grey-8")
+        lp, ff, b, af = a["last_good"], a["first_bad"], a["before"], a["after"]
+        with ui.row().classes("gap-4 text-xs"):
+            with ui.column().classes("gap-0"):
+                ui.label(tr("perf_last_good", day=lp["day"])).classes("text-green-8 font-medium")
+                ui.label(f"{_num(lp['value'])} s · " + tr("perf_median", v=_num(b["median"]), n=b["n"]))
+                ui.label(f"albany {short(lp.get('albany'))} · trilinos {short(lp.get('trilinos'))}").classes("font-mono")
+            ui.icon("arrow_forward", color="grey")
+            with ui.column().classes("gap-0"):
+                ui.label(tr("perf_first_bad", day=ff["day"])).classes("text-red-8 font-medium")
+                ui.label(f"{_num(ff['value'])} s · " + tr("perf_median", v=_num(af["median"]), n=af["n"]))
+                ui.label(f"albany {short(ff.get('albany'))} · trilinos {short(ff.get('trilinos'))}").classes("font-mono")
+        if "inferred" in (ff.get("commit_source") or ""):
+            ui.label(ff["commit_source"]).classes("text-xs text-grey-7")
+        st = a.get("step")
+        if st:
+            with ui.row().classes("items-center gap-1 no-wrap text-xs"):
+                ui.icon("stairs", color="primary")
+                ui.label(tr("perf_step", p=st["prev_night"], n=st["night"], pct=_pct(st["pct"]))
+                         + (f" · albany {short(st['albany'][0])}→{short(st['albany'][1])} · trilinos "
+                            f"{short(st['trilinos'][0])}→{short(st['trilinos'][1])}" if st["commits_changed"]
+                            else tr("perf_step_no_commits"))).classes("font-mono")
+        rows = [{"timer": p["timer"], "before": _num(p["before"]), "after": _num(p["after"]), "pct": _pct(p["pct"])}
+                for p in a.get("profile") or []]
+        if rows:
+            cols = [{"name": k, "label": tr(f"col_{k}"), "field": k, "align": "left"}
+                    for k in ("timer", "before", "after", "pct")]
+            ui.table(columns=cols, rows=rows).props("dense flat").classes("w-full text-xs")
+
+
 def transition_view(t: dict) -> None:
+    if t.get("perf"):
+        perf_transition_view(t)
+        return
     lp, ff = t["last_pass"], t["first_fail"]
     site, build, test = t["key"][:3]
     with ui.expansion(test, caption=f"{site} / {build}", icon="science").classes("w-full").props("dense"):

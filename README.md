@@ -35,7 +35,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | `/code 问题` | 提问，但模型必须先用 `show_diff` 读代码改动才能回答：不读就追问一次并强制调用 `show_diff`；还不读，就在回答末尾标出警告。回答末尾列出实际读过的 diff |
 | `/incidents [STATUS]` * | 已保存的事件（open / explained / needs-human / dismissed / all） |
 | `/incident ID` * | 一个事件的全部细节 |
-| `/investigate ID` * | 这个事件背后的 commit / PR / 文件证据 |
+| `/investigate ID` * | 这个事件背后的 commit / PR / 文件证据（failure 的 `I…` 和性能的 `P…` 都可以） |
+| `/perf [SINCE [UNTIL]]` * | 通过测试的性能回归：检测器事件 → 对齐 → 性能 incident（见[性能回归](#性能回归通过的测试变慢变快)） |
 | `/resolve ID [结论]` * | 确认根因，标记为 explained（不写结论时用模型提议的结论）。模型自己只能标 `needs-human` |
 | `/dismiss ID 原因` * | 标记为不需要处理 |
 | `/remember 文本`、`/notes [词]` * | 存一条以后的会话也能看到的笔记 / 搜索笔记 |
@@ -60,6 +61,24 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - **语言**：界面默认英文，右上角的“中文 / EN”按钮切换，选择保存在 `.nicegui/`（已 gitignore）。界面字符串都在 `gui_i18n.py`。模型的回答不翻译，它用提问的语言回答。对话记录保存在服务端，所以切换语言或刷新页面都不会丢。
 
 实现方式：`Agent.ask(on_event=...)` 发出 `events.py` 里的事件（`ToolStart`、`ToolResult`、`Notice`、`Answer`）。工具可以把给 GUI 的结构化数据放进 `state["display"]`（模型只看到文本），没有专门卡片的工具会显示成可折叠的原始文本，所以新加工具不需要先改 GUI。
+
+## 性能回归（通过的测试变慢/变快）
+
+除了 PASSED → FAILED，agent 也分析**仍然通过、但计时器水平发生变化**的性能测试。分工：
+
+1. **检测**（组员的 deterministic 方法，之后会作为工具加进这个仓库）：在 ali-perf-data 的每晚计时序列上找变化点，输出 `perf-event/1` 格式的 JSONL（`perf_events/*.jsonl`，格式见 `perfevents.py` 开头）。一个事件只需要说明哪个 case 的哪个 timer、哪天、往哪个方向变了，以及变化点的不确定窗口（CI）。
+2. **对齐**（`perfregress.align`，不用模型）：从 `ali/<机器>/ctest-YYYYMMDD.json` 找出跑这个 case 的机器；把 timer 显示名换成 json 里的键（机器的 `config.json` 加上 2022–2024 报告里的旧名字）；算窗口前后各 15 晚的中位数和实测变化，看是否证实检测器；找变化前最后一次和变化后第一次运行及其 Albany/Trilinos commit（MALI 的 case 没有 commit，用当晚其他 case 的，标为推断）；找出窗口内水平变化最大的那一晚（**largest step**）和当晚进来的 commit；再列出这个 case 其他 timer 的变化。前后的基线不会越过同一序列相邻的另一次 shift。
+3. **分组**：同一台机器、同方向、同一 commit 范围的事件合成一个性能 incident（id `P<yymmdd>-…`，kind `perf_slower` / `perf_faster` / `perf_transient`），和 failure incident 存在同一张表里，所以 `get_incident`、`investigate`、`final_answer`、`/resolve`、`/dismiss`、GUI 都能直接用。
+4. **调查**（`perfregress.investigate`）：复用 failure 的 PR 证据，但排序依据换成 timer 对应的代码：fill 对应 Albany evaluators、Phalanx、Sacado、Kokkos；preconditioner 对应 MueLu、FROSch（shylu）、Ifpack2；solve 对应 Belos、NOX，再加上检测器给的 suspect packages。“改了 Test Value”在这里不算信号。另外给出确定性的结论：实测是否证实、是不是 transient、总时间有没有一起变、没有代码改动时检查编译器和 ali-perf-tests、step 那一晚的 commit、未经人工确认的标注。
+5. **模型**：`perf_regressions` → `get_incident(P…)` → `investigate(P…)` → `perf_series`（每晚的数值和 commit）→ `show_diff` → `final_answer`。
+
+**目前的输入是模拟的**：组员的 `label_master.csv` 用 `python perfevents.py convert perf_events/source/label_master.csv perf_events/label_master.jsonl` 转换（去掉 `no` 行，CI 设为日期 ±5 天），共 101 个事件（57 个 shift、44 个 transient）。检测器加进来以后，只要它输出同样的 JSONL，agent 这边不用改。`python perfevents.py check` 校验格式；`--perf-events PATH` 换输入。
+
+```bash
+.venv/bin/python agent.py --triage --perf 2026-01-01      # 不调用模型的性能报告
+```
+
+GUI 左侧栏的 **Performance regressions** 按钮显示最近 25 个事件对应的 incident；性能 incident 的卡片显示前后中位数、实测变化、step 那一晚和 timer 表。
 
 ## 模型分工与费用
 
@@ -114,6 +133,10 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 | `regress.py` | PASSED → FAILED 检测、上次通过的值、之后几天的稳定性、事件分组 |
 | `repos.py` | 本地 partial clone（`data/repos/`）、commit → PR 归属、带缓存的 GitHub API |
 | `perfdata.py` | 从 ali-perf-data 读性能测试的完整日志（CDash 上被截断的值），commit 对不上就不用 |
+| `perfevents.py` | 检测器 → agent 的交接格式 `perf-event/1`（JSONL），读取、校验、`label_master.csv` 转换 |
+| `perfseries.py` | ali-perf-data 每晚的 `ctest-*.json` 计时序列：机器、timer 名对应、commit，按需批量下载 |
+| `perfregress.py` | 性能事件的对齐、step 那一晚、分组成 `P…` incident、性能版 investigate 和渲染 |
+| `tools_perf.py` | 工具 `perf_regressions`、`perf_series`；旧版本对齐的 incident 读取时自动重新对齐 |
 | `testdefs.py` | 找到定义测试的 yaml（ali-perf-tests 或 Albany）并解析 `Regression For Response`（逐行解析，为以后的 rebless 做准备） |
 | `investigate.py` | 一个事件的证据包：每个仓库的 PR 单元、文件、信号和排序；可选的子调用打分 |
 | `store.py` | SQLite 持久状态：事件、调查缓存、笔记、会话、决定、待批准操作、用量、HTTP 缓存 |

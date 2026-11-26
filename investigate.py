@@ -119,7 +119,9 @@ def _pr_units(first_parent: list[Commit]) -> list[dict]:
 
 
 def _range_evidence(repos: Repos, name: str, base: str | None, head: str | None, area: list[str],
-                    enabled: set[str] | None, use_api: bool, build_errors: dict | None = None) -> dict:
+                    enabled: set[str] | None, use_api: bool, build_errors: dict | None = None,
+                    perf: bool = False) -> dict:
+    """`perf`: rank for a timing change (perfregress.py): edited regression Test Values are not a signal."""
     repo = repos[name]
     ev: dict = {"repo": name, "slug": repo.spec.slug, "from": base, "to": head}
     if not base or not head:
@@ -219,7 +221,7 @@ def _range_evidence(repos: Repos, name: str, base: str | None, head: str | None,
 
     # PR details for the most relevant units.
     for unit in out_units:
-        unit["score"] = _score(name, unit)
+        unit["score"] = _score(name, unit, perf)
     out_units.sort(key=lambda u: -u["score"])
     for unit in out_units[:MAX_PR_DETAILS]:
         if unit["pr"] and use_api and not repos.offline and repos.api.token:
@@ -233,12 +235,12 @@ def _range_evidence(repos: Repos, name: str, base: str | None, head: str | None,
                 unit["body"] = _excerpt(pr["body"])
                 kw = sorted({m.group(0).lower() for m in KEYWORDS.finditer(pr["title"] + "\n" + pr["body"])})
                 unit["signals"]["keywords"] = kw
-                unit["score"] = _score(name, unit)
+                unit["score"] = _score(name, unit, perf)
         if "title" not in unit:
             unit["title"] = unit["commits"][0]["subject"] if unit["commits"] else ""
             kw = sorted({m.group(0).lower() for c in unit["commits"] for m in KEYWORDS.finditer(c["subject"])})
             unit["signals"]["keywords"] = kw
-            unit["score"] = _score(name, unit)
+            unit["score"] = _score(name, unit, perf)
     out_units.sort(key=lambda u: -u["score"])
     top = next((u for u in out_units if u["signals"].get("source_files", 0) > 0 and u["score"] > 0), None)
     if top is not None:
@@ -406,10 +408,10 @@ def _excerpt(text: str, n: int = 900) -> str:
     return text if len(text) <= n else text[:n] + " ..."
 
 
-def _score(name: str, unit: dict) -> float:
+def _score(name: str, unit: dict, perf: bool = False) -> float:
     s = unit["signals"]
     score = 0.0
-    if s.get("changes_test_values"):
+    if s.get("changes_test_values") and not perf:
         score += 4
     if name == "albany":
         score += min(s.get("area_files", 0), 5) * 0.6
