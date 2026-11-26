@@ -1,8 +1,12 @@
-"""Triage and Q&A agent for the Albany CDash dashboard, using tool-capable models on OpenRouter.
+"""Triage and Q&A agent for the Albany CDash dashboard, using tool-capable models on OpenRouter or the
+Stanford AI API Gateway.
 
-    export OPENROUTER_API_KEY=sk-or-...           # GITHUB_TOKEN is read from the environment or .env
-    python agent.py --date 2026-10-07                       # REPL, free models (default profile)
-    python agent.py --date 2026-10-07 --profile paid        # Claude Sonnet 5.5 + Haiku 4.5, budget-capped
+    # keys go in .env: OPENROUTER_API_KEY, STANFORD_AI_API_KEY, GITHUB_TOKEN
+    python agent.py --date 2026-10-07                       # REPL; asks which model to use
+    python agent.py --date 2026-10-07 --profile free        # free OpenRouter models, no question asked
+    python agent.py --date 2026-10-07 --profile stanford    # Stanford gateway: Claude Sonnet 5 + Haiku 4.5
+    python agent.py --date 2026-10-07 --model stanford:claude-opus-5-5   # one orchestrator model
+    python agent.py --date 2026-10-07 --profile paid        # OpenRouter Claude Sonnet 5.5 + Haiku 4.5
     python agent.py --triage --date 2026-10-07              # deterministic report, no LLM at all
 
 By default it uses free models (no credits needed). Free models are limited to 20 requests/minute and
@@ -22,6 +26,7 @@ REPL commands (the ones marked * run without any LLM call):
     /remember TEXT    * save a note for future sessions;   /notes [WORDS] * search notes
     /pending          * actions proposed by the model;     /approve N, /reject N [REASON]
     /usage            * token use and cost by role;        /profile        * models in use
+    /model [ROLE] [REF] * show or switch a role's model (asks before a paid one); /models * list choices
     /reset              clear the conversation;            /quota          free-model requests left
     /quit
 """
@@ -44,7 +49,8 @@ import investigate as inv
 import regress
 from events import Answer, FinalAnswer, Notice, ToolResult, ToolStart
 from history import DayStore
-from llm import OPENROUTER_BASE_URL, PROFILES, BudgetExceeded, ModelRouter
+from llm import (MODEL_CHOICES, OPENROUTER_BASE_URL, PROFILES, PROVIDERS, BudgetExceeded, MissingKey, ModelRouter,
+                 ModelSpec, parse_model_ref, provider_key)
 from memory import SessionMemory
 from perfdata import PerfData
 from repos import Repos
@@ -429,21 +435,31 @@ def free_quota(api_key: str) -> str:
     return f"free-model requests today: {q.get('used', '?')}/{q.get('limit', '?')} used, {q.get('remaining', '?')} left (resets 00:00 UTC)"
 
 
-def describe_error(exc: BaseException, api_key: str | None) -> str:
+def describe_error(exc: BaseException, api_key: str | None, provider: str | None = "openrouter") -> str:
     """A one-paragraph explanation of a failed question, for the REPL and the GUI."""
+    provider = provider or "openrouter"
+    name, env = PROVIDERS[provider][2], PROVIDERS[provider][1]
     if isinstance(exc, BudgetExceeded):
         return f"Budget limit: {exc}"
+    if isinstance(exc, MissingKey):
+        return f"Missing API key: {exc}"
     if isinstance(exc, openai.AuthenticationError):
-        return "OpenRouter rejected the API key (401). Check OPENROUTER_API_KEY."
+        return f"{name} rejected the API key (401). Check {env} in .env."
     if isinstance(exc, openai.PermissionDeniedError):
-        return f"OpenRouter refused the request (403): {exc.message}"
+        return f"{name} refused the request (403): {exc.message}"
     if isinstance(exc, openai.RateLimitError):
+        if provider != "openrouter":
+            return f"Rate limited by {name} (429): {exc.message}\nWait and retry, or switch models with /model."
         return (f"Rate limited (429): {exc.message}\n"
                 "Free models allow 20 requests/min and 50/day without credits; the upstream provider may also "
                 f"be busy. Wait and retry, or pick another profile. {free_quota(api_key) if api_key else ''}")
     if isinstance(exc, openai.APIConnectionError):
-        return f"Could not reach OpenRouter: {exc}"
+        return f"Could not reach {name}: {exc}"
     if isinstance(exc, openai.APIStatusError):
+        if provider != "openrouter":
+            hint = " (this key may not have access to that model; /models lists the ones it has)" \
+                if exc.status_code in (400, 404) and "model" in str(exc.message).lower() else ""
+            return f"{name} error {exc.status_code}{hint}: {exc.message}"
         hint = ""
         if exc.status_code == 402:
             hint = " (paid model or negative balance; use --profile free)"
@@ -479,10 +495,13 @@ def triage_report(ds: DayStore, d: date, store: Store, repos: Repos, perf: PerfD
 def add_common_args(p: argparse.ArgumentParser) -> None:
     """Options shared by the REPL (agent.py) and the GUI (gui.py)."""
     p.add_argument("--date", default="yesterday", help="YYYY-MM-DD, 'today' or 'yesterday' (default)")
-    p.add_argument("--profile", default=os.environ.get("AGENT_PROFILE", "free"), choices=sorted(PROFILES),
-                   help="models per role: free (default, no credits), paid (Sonnet 5.5 + Haiku 4.5), opus")
-    p.add_argument("--model", default=os.environ.get("OPENROUTER_MODEL"),
-                   help="override the orchestrator model id (e.g. another :free model)")
+    p.add_argument("--profile", default=os.environ.get("AGENT_PROFILE"), choices=sorted(PROFILES),
+                   help="models per role: free (no credits), stanford (Stanford gateway: Sonnet 5 + Haiku 4.5), "
+                        "paid (OpenRouter Sonnet 5.5 + Haiku 4.5), opus. Without --profile or --model the REPL "
+                        "asks; the GUI and -q use free.")
+    p.add_argument("--model", default=os.environ.get("AGENT_MODEL") or os.environ.get("OPENROUTER_MODEL"),
+                   help="orchestrator model as provider:id, e.g. stanford:claude-opus-5-5, "
+                        "openrouter:anthropic/claude-sonnet-5.5, or a bare OpenRouter id ending in :free")
     p.add_argument("--effort", default=None, choices=["minimal", "low", "medium", "high", "xhigh", "max"],
                    help="reasoning effort of the orchestrator (default medium)")
     p.add_argument("--session-budget", type=float, default=None, help="USD cap per session for paid models (default 2)")
@@ -492,14 +511,39 @@ def add_common_args(p: argparse.ArgumentParser) -> None:
 
 
 def make_router(args, store: Store, session_id: int | None) -> ModelRouter:
+    args.profile = args.profile or "free"
     overrides = {}
-    if args.model or args.effort:
+    if args.model:
+        overrides["orchestrator"] = parse_model_ref(args.model, effort=args.effort)
+    elif args.effort:
         base = PROFILES[args.profile]["orchestrator"]
-        overrides["orchestrator"] = replace(base, id=args.model or base.id, effort=args.effort or base.effort,
-                                            free=(args.model or base.id).endswith(":free"),
-                                            fallbacks=base.fallbacks if not args.model else [])
+        overrides["orchestrator"] = replace(base, effort=args.effort)
     return ModelRouter(args.profile, store=store, session_id=session_id, session_budget=args.session_budget,
                        daily_budget=args.daily_budget, overrides=overrides)
+
+
+def missing_keys(router: ModelRouter, roles=None) -> list[str]:
+    """Environment variables still needed by the models of these roles (default: all roles)."""
+    providers = {router.spec(r).provider for r in (roles or router.specs)}
+    return sorted(PROVIDERS[p][1] for p in providers if not provider_key(p))
+
+
+def describe_spec(spec: ModelSpec) -> str:
+    cost = "free" if spec.free else ("paid, cost estimated from tokens" if spec.provider == "stanford" else "paid")
+    return f"{spec.ref} ({cost}{', effort ' + spec.effort if spec.effort else ''})"
+
+
+def switch_prompt(router: ModelRouter, role: str, new: ModelSpec) -> str | None:
+    """The question to ask before switching `role` to `new`, or None when no confirmation is needed (free model)."""
+    if new.free:
+        return None
+    return (f"Switch {role} from {router.spec(role).ref} to {new.ref}? It is a paid model; "
+            f"spending stops at {router.budget_line()}.")
+
+
+def model_menu() -> list[tuple[str, bool]]:
+    """MODEL_CHOICES with whether the provider's key is present."""
+    return [(ref, bool(provider_key(ref.partition(":")[0]))) for ref in MODEL_CHOICES]
 
 
 def main(argv=None) -> int:
@@ -523,12 +567,23 @@ def main(argv=None) -> int:
 
     api_key = os.environ.get("OPENROUTER_API_KEY")
     needs_llm = not args.triage or args.judge
-    if needs_llm and not api_key:
-        print("Set OPENROUTER_API_KEY first, e.g.  export OPENROUTER_API_KEY=sk-or-v1-...  "
-              "(or run --triage, which needs no LLM)")
-        return 1
-    session_id = store.start_session(args.profile) if needs_llm else None
-    router = make_router(args, store, session_id)
+    interactive = not args.triage and not args.question and sys.stdin.isatty()
+    ask_model = interactive and not args.profile and not args.model
+    try:
+        router = make_router(args, store, None)
+    except ValueError as exc:
+        print(f"Bad --model: {exc}")
+        return 2
+    if ask_model and not choose_model_at_start(router):
+        return 0
+    if needs_llm:
+        missing = missing_keys(router, ["subcall"] if args.triage else None)
+        if missing:
+            print(f"Set {', '.join(missing)} in .env first (or run --triage, which needs no LLM). "
+                  "Models in use: " + ", ".join(f"{r}={s.ref}" for r, s in router.specs.items()))
+            return 1
+        router.session_id = store.start_session(args.profile)
+    session_id = router.session_id
 
     if args.triage:
         print(triage_report(ds, current, store, repos, perf, args.lookback, router=router if args.judge else None))
@@ -552,7 +607,7 @@ def main(argv=None) -> int:
         except KeyboardInterrupt:
             print("\n(interrupted; this question was discarded)")
         except Exception as exc:  # keep the REPL alive on unexpected errors
-            print(describe_error(exc, api_key))
+            print(describe_error(exc, api_key, router.last_provider or router.spec("orchestrator").provider))
         print(f"\033[2m[{router.last_model or router.spec('orchestrator').id} | {router.usage_line(before)}]\033[0m")
 
     def finish() -> int:
@@ -567,11 +622,11 @@ def main(argv=None) -> int:
         return finish()
 
     spec = router.spec("orchestrator")
-    print(f"CDash day {current} loaded. Profile {args.profile}: orchestrator {spec.id}, "
-          f"sub-calls {router.spec('subcall').id}.")
-    if spec.free:
+    print(f"CDash day {current} loaded. Orchestrator {describe_spec(spec)}, sub-calls {router.spec('subcall').ref}.")
+    if spec.free and api_key:
         print(free_quota(api_key))
-    print("Ask a question, or /new, /incidents, /investigate ID, /date YYYY-MM-DD, /usage, /quit (see --help).")
+    print("Ask a question, or /new, /incidents, /investigate ID, /model, /date YYYY-MM-DD, /usage, /quit "
+          "(see --help).")
     while True:
         try:
             q = input(f"[{agent.day}]> ").strip()
@@ -631,7 +686,11 @@ def main(argv=None) -> int:
                       f"${store.spent(since_iso=datetime.now(timezone.utc).strftime('%Y-%m-%dT00:00:00')):.4f}")
             elif cmd == "/profile":
                 for role, s in router.specs.items():
-                    print(f"{role:12} {s.id}  fallbacks={s.fallbacks}  {'free' if s.free else 'paid'}")
+                    print(f"{role:12} {describe_spec(s)}  fallbacks={s.fallbacks}")
+            elif cmd == "/models":
+                print(models_listing(router, live=rest == "live"))
+            elif cmd == "/model":
+                print(model_command(router, rest))
             elif cmd == "/code":
                 if rest:
                     answer(rest, require_code=True)
@@ -645,6 +704,89 @@ def main(argv=None) -> int:
             print(f"Bad command arguments: {exc}")
         except Exception as exc:  # e.g. CDash/GitHub unreachable; keep the session
             print(f"Error: {type(exc).__name__}: {exc}")
+
+
+def confirm(question: str) -> bool:
+    try:
+        return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+
+
+def choose_model_at_start(router: ModelRouter) -> bool:
+    """Human in the loop: the user picks the orchestrator model before the session starts. False = quit."""
+    menu = model_menu()
+    print("Which model should answer questions (the orchestrator)?")
+    for i, (ref, has_key) in enumerate(menu, 1):
+        spec = parse_model_ref(ref)
+        note = "" if has_key else f"   (needs {PROVIDERS[spec.provider][1]})"
+        print(f"  {i:2}. {describe_spec(spec)}{note}")
+    print("  Enter = 1 (free); a number; any provider:id; q = quit.  Change later with /model.")
+    while True:
+        try:
+            raw = input("model> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return False
+        if raw.lower() in ("q", "quit"):
+            return False
+        try:
+            ref = menu[int(raw or "1") - 1][0] if (raw or "1").isdigit() else raw
+            new = parse_model_ref(ref)
+            question = switch_prompt(router, "orchestrator", new)
+            if question and not confirm(question):
+                continue
+            router.set_model("orchestrator", new)
+        except (ValueError, IndexError, MissingKey) as exc:
+            print(f"  {exc}; pick again.")
+            continue
+        print(f"Orchestrator: {describe_spec(new)}.")
+        return True
+
+
+def models_listing(router: ModelRouter, live: bool = False) -> str:
+    """/models: the suggested choices, and with `live` every model the Stanford key can use (one free GET)."""
+    lines = ["Suggested (switch with /model REF, or /model ROLE REF for subcall / summarizer):"]
+    for ref, has_key in model_menu():
+        spec = parse_model_ref(ref)
+        mark = "*" if router.spec("orchestrator").ref == ref else " "
+        lines.append(f" {mark} {describe_spec(spec)}" + ("" if has_key else
+                                                          f"   (needs {PROVIDERS[spec.provider][1]})"))
+    if live:
+        try:
+            ids = router.client_for("stanford").list_models()
+            lines.append(f"\nStanford gateway, this key ({len(ids)}): " + ", ".join(ids))
+        except Exception as exc:
+            lines.append(f"\nCould not list Stanford models: {exc}")
+    else:
+        lines.append("(/models live also lists every model your Stanford key can use)")
+    return "\n".join(lines)
+
+
+def model_command(router: ModelRouter, rest: str, ask=confirm) -> str:
+    """/model                 show the model of each role
+       /model REF             switch the orchestrator
+       /model ROLE REF        switch subcall or summarizer
+    A paid model needs the user's yes (`ask`); the conversation is kept."""
+    parts = rest.split()
+    if not parts:
+        return "\n".join(f"{r:12} {describe_spec(s)}" for r, s in router.specs.items()) + \
+            "\nSwitch with /model REF (e.g. /model stanford:claude-opus-5-5); /models lists choices."
+    role, ref = ("orchestrator", parts[0]) if len(parts) == 1 else (parts[0], parts[1])
+    if role not in router.specs:
+        return f"Unknown role {role!r}; roles are {', '.join(router.specs)}."
+    new = parse_model_ref(ref)
+    if new.ref == router.spec(role).ref:
+        return f"{role} already uses {new.ref}."
+    question = switch_prompt(router, role, new)
+    if question and not ask(question):
+        return "Kept " + router.spec(role).ref + "."
+    try:
+        router.set_model(role, new)
+    except MissingKey as exc:
+        return f"Not switched: {exc}"
+    return f"{role} now uses {describe_spec(new)} (conversation kept)."
 
 
 if __name__ == "__main__":

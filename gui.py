@@ -23,7 +23,9 @@ from nicegui import app, run, ui
 
 import gui_i18n
 import gui_render as gr
-from agent import Agent, add_common_args, describe_error, free_quota, load_dotenv, make_router, parse_date
+from agent import (Agent, add_common_args, describe_error, describe_spec, free_quota, load_dotenv, make_router,
+                   missing_keys, model_menu, parse_date, switch_prompt)
+from llm import MissingKey, parse_model_ref
 from events import Answer, Notice, ToolResult, ToolStart
 from gui_i18n import t as tr
 from history import DayStore
@@ -135,8 +137,12 @@ class Page:
             ui.button(icon="refresh", on_click=lambda: self.set_day(refresh=True)) \
                 .props("flat round color=white dense").tooltip(tr("tip_refresh"))
             ui.space()
-            spec = self.router.spec("orchestrator")
-            ui.label(f"{self.router.profile} · {spec.id}").classes("text-xs opacity-80")
+            # Human in the loop: the user picks the orchestrator model; a paid one needs a confirmation.
+            self.model_select = ui.select(self.model_options(), value=self.router.spec("orchestrator").ref,
+                                          with_input=True, new_value_mode="add-unique",
+                                          on_change=lambda e: self.change_model(e.value)) \
+                .props("dense dark borderless options-dense").classes("w-72 text-xs")
+            self.model_select.tooltip(tr("tip_model"))
             self.usage = ui.label().classes("text-xs opacity-80")
             with self.usage:
                 self.usage_tip = ui.tooltip("no LLM calls")
@@ -164,10 +170,10 @@ class Page:
 
         self.chat = ui.column().classes("w-full max-w-5xl mx-auto gap-4 pb-40")
         with self.chat:
-            if not self.api_key:
+            if missing_keys(self.router):
                 with ui.row().classes("human-box w-full p-2 items-center gap-2"):
                     ui.icon("key_off", color="orange")
-                    ui.label(tr("no_key"))
+                    ui.label(tr("no_key", keys=", ".join(missing_keys(self.router))))
             else:
                 ui.label(tr("intro")).classes("text-grey-7 text-sm")
 
@@ -299,6 +305,47 @@ class Page:
             ui.notify(self.agent.dismiss(incident_id, r))
             self.incident_list.refresh()
 
+    def model_options(self) -> dict[str, str]:
+        opts = {}
+        for ref, has_key in model_menu():
+            opts[ref] = ("" if has_key else "🔒 ") + ref + (" · free" if ref.endswith(":free") else "")
+        current = self.router.spec("orchestrator").ref
+        opts.setdefault(current, current)
+        return opts
+
+    async def change_model(self, ref: str | None) -> None:
+        current = self.router.spec("orchestrator").ref
+        if not ref or ref == current:
+            return
+        if self.shared.busy:
+            ui.notify(tr("busy"), type="warning")
+            self.model_select.set_value(current)
+            return
+        try:
+            new = parse_model_ref(ref)
+        except ValueError as exc:
+            ui.notify(str(exc), type="negative")
+            self.model_select.set_value(current)
+            return
+        question = switch_prompt(self.router, "orchestrator", new)
+        if question:
+            with ui.dialog() as dialog, ui.card().classes("max-w-lg"):
+                ui.label(tr("switch_title")).classes("font-medium")
+                ui.label(question).classes("text-sm")
+                with ui.row():
+                    ui.button(tr("switch_ok"), on_click=lambda: dialog.submit(True)).props("unelevated")
+                    ui.button(tr("cancel"), on_click=lambda: dialog.submit(False)).props("flat")
+            if not await dialog:
+                self.model_select.set_value(current)
+                return
+        try:
+            self.router.set_model("orchestrator", new)
+        except MissingKey as exc:
+            ui.notify(str(exc), type="negative")
+            self.model_select.set_value(current)
+            return
+        ui.notify(tr("switched", model=describe_spec(new)))
+
     def approve(self, action_id: int) -> None:
         ui.notify(self.agent.approve(action_id), multi_line=True)
         self.pending_list.refresh()
@@ -348,8 +395,9 @@ class Page:
         if shared.busy:
             ui.notify(tr("busy"), type="warning")
             return
-        if not self.api_key:
-            ui.notify(tr("no_key_short"), type="negative")
+        missing = missing_keys(self.router)
+        if missing:
+            ui.notify(tr("no_key_short", keys=", ".join(missing)), type="negative")
             return
         shared.busy = True
         self.send_btn.props("loading")
@@ -373,7 +421,8 @@ class Page:
             try:
                 self.agent.ask(question, require_code=code, on_event=lambda e: loop.call_soon_threadsafe(deliver, e))
             except Exception as exc:
-                entry["error"] = describe_error(exc, self.api_key)
+                entry["error"] = describe_error(exc, self.api_key, self.router.last_provider
+                                                or self.router.spec("orchestrator").provider)
             finally:
                 entry["done"] = True
                 shared.busy = False
@@ -417,15 +466,19 @@ def main(argv=None) -> None:
     repos = Repos(store, offline=args.offline, log=print)
     perf = PerfData(repos["ali-perf-data"])
     api_key = os.environ.get("OPENROUTER_API_KEY")
-    router = make_router(args, store, store.start_session(args.profile) if api_key else None)
+    router = make_router(args, store, None)
+    has_llm = not missing_keys(router)
+    if has_llm:
+        router.session_id = store.start_session(args.profile)
     agent = Agent(ds, parse_date(args.date), router, store, repos, perf, lookback=args.lookback)
     shared = Shared(agent, api_key, args.lookback)
+    print(f"Orchestrator: {describe_spec(router.spec('orchestrator'))} (change it in the page header)")
     if api_key and router.spec("orchestrator").free:
         print(free_quota(api_key))
 
     @app.on_shutdown
     def save_summary() -> None:
-        if api_key and agent.messages:
+        if has_llm and agent.messages:
             try:
                 agent.memory.end_session(agent.messages)
             except Exception as exc:

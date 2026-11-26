@@ -1,16 +1,24 @@
 # CDash 分诊 Agent（Albany）
 
-从 [my.cdash.org](https://my.cdash.org/index.php?project=Albany) 拉取 Albany 每天的 build 和 test，找出**新出现的失败**（PASSED → FAILED），给出新旧值、差值、机器、commit 对，再到 Albany / Trilinos / ali-perf-tests 三个仓库里查两次 run 之间的 commit、PR 和改动文件，最后由 [OpenRouter](https://openrouter.ai) 上的模型综合证据回答问题。
+从 [my.cdash.org](https://my.cdash.org/index.php?project=Albany) 拉取 Albany 每天的 build 和 test，找出**新出现的失败**（PASSED → FAILED），给出新旧值、差值、机器、commit 对，再到 Albany / Trilinos / ali-perf-tests 三个仓库里查两次 run 之间的 commit、PR 和改动文件，最后由模型综合证据回答问题。模型来自 [OpenRouter](https://openrouter.ai) 或 Stanford AI API Gateway，由用户选择。
 
 ## 运行
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-export OPENROUTER_API_KEY=sk-or-v1-...      # 不要写进代码或提交到仓库
-.venv/bin/python agent.py --date 2026-10-07
+.venv/bin/python agent.py --date 2026-10-07      # 启动时先问用哪个模型
 ```
 
-- `GITHUB_TOKEN`：放在环境变量或项目根目录的 `.env`（已 gitignore）里，格式 `GITHUB_TOKEN=github_pat_...`。只需要读公开仓库的权限，API 限额从 60 次/小时提到 5000 次/小时。没有 token 也能用，PR 归属会退回本地匹配。
+- **Key 都放在项目根目录的 `.env`**（已 gitignore，不要提交）：
+
+  ```
+  GITHUB_TOKEN=github_pat_...
+  OPENROUTER_API_KEY=sk-or-v1-...
+  STANFORD_AI_API_KEY=...
+  ```
+
+  只填用得到的就行。环境变量里已有的同名变量优先于 `.env`。
+- `GITHUB_TOKEN`：只需要读公开仓库的权限，API 限额从 60 次/小时提到 5000 次/小时。没有 token 也能用，PR 归属会退回本地匹配。
 - **不调用任何模型的分诊报告**：`.venv/bin/python agent.py --triage --date 2026-10-07`（加 `--judge` 会用便宜的子调用模型给嫌疑 PR 打分）。
 - 单次提问：`.venv/bin/python agent.py --date 2026-10-07 -q "10-07 新坏了哪些测试？是哪个改动导致的？"`（加 `--code` 等同于 `/code`）
 - **GUI**：`.venv/bin/python gui.py --date 2026-10-07`，然后打开 http://127.0.0.1:8080（默认只监听本机；`--port`、`--offline` 等参数和 REPL 相同）。详见下面的 [GUI](#gui)。
@@ -33,6 +41,8 @@ export OPENROUTER_API_KEY=sk-or-v1-...      # 不要写进代码或提交到仓�
 | `/remember 文本`、`/notes [词]` * | 存一条以后的会话也能看到的笔记 / 搜索笔记 |
 | `/pending`、`/approve N`、`/reject N` * | 模型提出的写操作（需要人批准才执行；目前还没有写工具） |
 | `/usage`、`/profile` * | 按角色统计的 token 和费用 / 当前用的模型 |
+| `/model [ROLE] [REF]` * | 不带参数：显示每个角色用的模型。`/model stanford:claude-opus-5-5` 切换 orchestrator，`/model subcall stanford:claude-haiku-4-5` 切换其他角色。换成付费模型前会先问 y/N。对话保留 |
+| `/models [live]` * | 推荐的模型列表；`live` 另外列出 Stanford key 实际能用的全部模型 |
 | `/date D`、`/refresh` | 切换日期（对话保留）/ 重新抓取当天数据 |
 | `/reset`、`/quota`、`/quit` | 清空对话 / 免费额度 / 退出 |
 
@@ -40,6 +50,7 @@ export OPENROUTER_API_KEY=sk-or-v1-...      # 不要写进代码或提交到仓�
 
 `gui.py`（NiceGUI）和 REPL 用同一个 `Agent`，所有浏览器标签页共享一个对话。
 
+- **选模型**：页面顶部的下拉框决定由哪个模型回答问题。🔒 表示缺少对应的 key；也可以直接输入任意 `provider:id`。选付费模型会先弹出确认框，取消就保持原来的模型。模型正在回答时不能切换。
 - **左侧栏**（不调用模型）：当天新失败、按状态筛选的 incident 列表、待批准的操作。点开一个 incident 会显示每个测试的计算值/期望值/超出容差倍数、commit 对，并提供“调查代码”“问 agent 原因”“确认原因”“忽略”按钮。
 - **提问**：模型工作时，每次工具调用都实时显示成一行（转圈 → ✓），点开能看到结构化的结果卡片：diff 按文件折叠并高亮，PR 卡片显示信号标签，incident 显示比较表。“读代码”开关等同于 `/code`。
 - **回答**：模型用 `final_answer` 工具交回答案，GUI 把它显示成结论卡片（摘要、置信度、提议的原因、需要人来决定的事、证据链接、确认按钮），下面是 Markdown 正文。模型如果直接回文字，就只显示正文；正文里超过 8 行的代码块默认折叠，CDash / GitHub 链接显示成带图标的标签，Markdown 经过 sanitize。
@@ -50,18 +61,31 @@ export OPENROUTER_API_KEY=sk-or-v1-...      # 不要写进代码或提交到仓�
 
 ## 模型分工与费用
 
-`--profile` 为每个角色选模型，默认 `free`：
+**由用户决定用哪个模型（human in the loop）**：REPL 在没有给 `--profile` / `--model` 时，启动前列出模型让用户选（直接回车 = 免费模型）；之后随时可以用 `/model` 切换，GUI 用顶部下拉框。换成付费模型前一定先确认。模型自己没有换模型的工具。
 
-| 角色 | 用途 | free（默认） | paid | opus |
-|---|---|---|---|---|
-| orchestrator | 有记忆的会话：多轮对话 + 工具调用 | `nvidia/nemotron-3-ultra-550b-a55b:free`（备用 super / lightning） | `anthropic/claude-sonnet-5.5` | `anthropic/claude-opus-5.5` |
-| subcall | 无状态：一次 system + user，输出 JSON（给嫌疑 PR 打分） | `nvidia/nemotron-3-super-120b-a12b:free` | `anthropic/claude-haiku-4.5` | 同左 |
-| summarizer | 无状态：压缩旧对话 | 同 subcall | 同左 | 同左 |
-| （不用模型） | 检测、解析、分组、commit 范围、PR 归属、yaml 定位 | — | — | — |
+模型写成 `provider:id`：
+- `openrouter:anthropic/claude-sonnet-5.5`、`openrouter:nvidia/nemotron-3-super-120b-a12b:free`
+- `stanford:claude-opus-5-5`、`stanford:gpt-5.5`（Stanford 的模型名不带厂商前缀）
+- 不写 provider 时：带 `/` 或以 `:free` 结尾的算 OpenRouter，其余算 Stanford。
 
-- 付费模型有上限：每次会话 `--session-budget`（默认 $2），每个 UTC 日 `--daily-budget`（默认 $5），超过就停下并提示。每次调用都记在 `data/agent.db`。
+`--profile` 为每个角色选一组模型，`-q` 和 GUI 默认 `free`：
+
+| 角色 | 用途 | free（默认） | stanford | paid | opus |
+|---|---|---|---|---|---|
+| orchestrator | 有记忆的会话：多轮对话 + 工具调用 | `nvidia/nemotron-3-ultra-550b-a55b:free`（备用 super / lightning） | `claude-sonnet-5` | `anthropic/claude-sonnet-5.5` | `anthropic/claude-opus-5.5` |
+| subcall | 无状态：一次 system + user，输出 JSON（给嫌疑 PR 打分） | `nvidia/nemotron-3-super-120b-a12b:free` | `claude-haiku-4-5` | `anthropic/claude-haiku-4.5` | 同左 |
+| summarizer | 无状态：压缩旧对话 | 同 subcall | 同左 | 同左 | 同左 |
+| （不用模型） | 检测、解析、分组、commit 范围、PR 归属、yaml 定位 | — | — | — | — |
+
+**Stanford AI API Gateway**（`https://aiapi-prod.stanford.edu/v1`，兼容 OpenAI 格式）：
+- Key 来自 AI API Gateway Request 的邮件，每个 key 只能用申请时选的模型（`/models live` 查看）。
+- 响应里只有 token 数，没有费用。费用按 `llm.py` 里的 `STANFORD_PRICES` 估算，用于同一个预算上限，显示时标 "estimated"。表里没有的模型按 Opus 级的价格（$5/$25 每百万 token）算，宁可早停。
+- 没有备用模型；推理强度默认不开（对 Claude 来说会打开 extended thinking，更贵），`--effort` 会以 `reasoning_effort` 发出去。Claude 模型同样加 `cache_control`，实测缓存生效。
+- 在 Claude Code 的 sandbox 里，OpenAI SDK 连不上 OpenRouter 和 Stanford，要在 sandbox 外运行；自己的终端里没有这个问题。
+
+- 付费模型（两个 provider 合计）有上限：每次会话 `--session-budget`（默认 $2），每个 UTC 日 `--daily-budget`（默认 $5），超过就停下并提示。每次调用都记在 `data/agent.db`。
 - 对 `anthropic/` 和 `google/gemini` 模型，system prompt 和最新的用户消息会加 `cache_control`，多轮工具调用时前缀走缓存。
-- `--model` / `--effort` 可以覆盖 orchestrator 的模型和推理强度。
+- `--model provider:id` / `--effort` 可以覆盖 orchestrator 的模型和推理强度（也可以设环境变量 `AGENT_MODEL` / `AGENT_PROFILE`）。
 - 免费额度：每分钟 20 次请求；从未充值的账户每天 50 次（充值过 ≥$10 为 1000 次）。agent 每做一轮工具调用就算一次请求。
 - 如果报 404 "data policy"，到 [openrouter.ai/settings/privacy](https://openrouter.ai/settings/privacy) 打开允许免费模型的数据选项。
 

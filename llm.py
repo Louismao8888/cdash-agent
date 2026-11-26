@@ -1,4 +1,4 @@
-"""LLM access by role, through OpenRouter's OpenAI-compatible API.
+"""LLM access by role, through OpenAI-compatible APIs: OpenRouter and the Stanford AI API Gateway.
 
 Roles
     orchestrator  the REPL session: multi-turn conversation with tools. Its "memory" is the history we
@@ -8,8 +8,16 @@ Roles
     summarizer    stateless, cheap: compacts old conversation turns into a summary.
 Everything deterministic (detection, parsing, commit ranges, PR lookup) never calls a model.
 
-Profiles pick a model per role. "free" is the default (no credits used); "paid" and "opus" use credits
-and are capped per session and per day (UsageLedger, persisted in the store).
+Profiles pick a model per role. "free" is the default (no credits used); "paid" and "opus" use OpenRouter
+credits, "stanford" uses the Stanford gateway. All paid models are capped per session and per day (costs are
+persisted in the store). The user can switch a role's model during a session (ModelRouter.set_model); the
+model itself never can.
+
+Providers
+    openrouter  ids like "anthropic/claude-sonnet-5.5" or "...:free"; reports the cost of each call.
+    stanford    ids like "claude-opus-5-5" (no vendor prefix); reports tokens only, so the cost is estimated
+                from STANFORD_PRICES (unknown models use a deliberately high default price).
+A model reference in user input is "provider:id" (e.g. "stanford:gpt-5.5"); a bare id is guessed by its shape.
 """
 
 from __future__ import annotations
@@ -24,6 +32,42 @@ from typing import Any
 import pydantic
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+STANFORD_BASE_URL = "https://aiapi-prod.stanford.edu/v1"
+
+# provider -> (base URL, environment variable holding the key, display name)
+PROVIDERS: dict[str, tuple[str, str, str]] = {
+    "openrouter": (OPENROUTER_BASE_URL, "OPENROUTER_API_KEY", "OpenRouter"),
+    "stanford": (STANFORD_BASE_URL, "STANFORD_AI_API_KEY", "Stanford AI API Gateway"),
+}
+
+# Estimated USD per million tokens (input, output) for Stanford gateway models, which report no cost.
+# Exact ids first, then the Claude family prefixes. List-price estimates, used only for the budget cap.
+STANFORD_PRICES: dict[str, tuple[float, float]] = {
+    "gpt-5-mini": (0.25, 2.0), "gpt-5.4-mini": (0.25, 2.0), "gpt-4.omini": (0.15, 0.6),
+    "gpt-5": (1.25, 10.0), "gpt-4.1": (2.0, 8.0), "gpt-4o": (2.5, 10.0),
+    "gemini-2.5-flash-lite": (0.1, 0.4), "gemini-2.5-flash": (0.3, 2.5), "gemini-2.5-pro": (1.25, 10.0),
+    "DeepSeek-V3.2": (0.3, 1.2),
+}
+CLAUDE_FAMILY_PRICES: dict[str, tuple[float, float]] = {
+    "claude-haiku": (1.0, 5.0), "claude-sonnet": (3.0, 15.0), "claude-4-5-sonnet": (3.0, 15.0),
+    "claude-opus": (5.0, 25.0),
+}
+UNKNOWN_PRICE = (5.0, 25.0)   # on purpose Opus-level, so an unknown model hits the budget early rather than late
+
+# Shown by /model and in the GUI picker; any other id can still be typed.
+MODEL_CHOICES: list[str] = [
+    "openrouter:nvidia/nemotron-3-ultra-550b-a55b:free",
+    "openrouter:nvidia/nemotron-3-super-120b-a12b:free",
+    "stanford:claude-haiku-4-5",
+    "stanford:claude-sonnet-5",
+    "stanford:claude-opus-5-5",
+    "stanford:gpt-5-mini",
+    "stanford:gpt-5.5",
+    "stanford:gemini-3.7-flash",
+    "stanford:gemini-2.5-pro",
+    "openrouter:anthropic/claude-sonnet-5.5",
+    "openrouter:anthropic/claude-opus-5.5",
+]
 
 
 @dataclass
@@ -34,11 +78,43 @@ class ModelSpec:
     effort: str | None = "medium"
     json_mode: str = "prompt"   # "json_schema" when the model supports structured outputs, else "prompt"
     free: bool = False
+    provider: str = "openrouter"
+
+    @property
+    def ref(self) -> str:
+        return f"{self.provider}:{self.id}"
 
     @property
     def cache_control(self) -> bool:
         # Anthropic and Gemini need explicit breakpoints; OpenAI/DeepSeek/etc. cache automatically.
+        if self.provider == "stanford":
+            return self.id.startswith("claude")
         return self.id.startswith(("anthropic/", "google/gemini"))
+
+
+def stanford_cost(model: str, usage: dict) -> float:
+    """Estimated cost of one Stanford gateway call (cached input billed at 10%, cache writes at 125%)."""
+    family = next((p for k, p in CLAUDE_FAMILY_PRICES.items() if model.startswith(k)), None)
+    p_in, p_out = STANFORD_PRICES.get(model) or family or UNKNOWN_PRICE
+    cached, written = usage.get("cached", 0), usage.get("cache_write", 0)
+    fresh = max(usage.get("prompt", 0) - cached - written, 0)
+    return (fresh * p_in + cached * p_in * 0.1 + written * p_in * 1.25 + usage.get("completion", 0) * p_out) / 1e6
+
+
+def parse_model_ref(ref: str, effort: str | None = None) -> ModelSpec:
+    """'stanford:gpt-5.5', 'openrouter:anthropic/claude-opus-5.5' or a bare id -> an orchestrator ModelSpec."""
+    ref = ref.strip()
+    provider, sep, rest = ref.partition(":")
+    if sep and provider in PROVIDERS:
+        mid = rest
+    else:
+        provider, mid = ("openrouter" if "/" in ref or ref.endswith(":free") else "stanford"), ref
+    if not mid:
+        raise ValueError(f"empty model id in {ref!r}")
+    free = provider == "openrouter" and mid.endswith(":free")
+    # Stanford: no reasoning effort unless asked (for Claude it turns on extended thinking, which costs more).
+    default_effort = "medium" if provider == "openrouter" else None
+    return ModelSpec(mid, provider=provider, free=free, effort=effort or default_effort)
 
 
 FREE_ORCH = ModelSpec("nvidia/nemotron-3-ultra-550b-a55b:free",
@@ -48,11 +124,14 @@ FREE_SUB = ModelSpec("nvidia/nemotron-3-super-120b-a12b:free", ["google/gemma-4-
 SONNET = ModelSpec("anthropic/claude-sonnet-5.5", max_tokens=16000)
 OPUS = ModelSpec("anthropic/claude-opus-5.5", max_tokens=16000)
 HAIKU = ModelSpec("anthropic/claude-haiku-4.5", max_tokens=4000, effort="low", json_mode="json_schema")
+SU_SONNET = ModelSpec("claude-sonnet-5", provider="stanford", effort=None)
+SU_HAIKU = ModelSpec("claude-haiku-4-5", provider="stanford", max_tokens=4000, effort=None)
 
 PROFILES: dict[str, dict[str, ModelSpec]] = {
     "free": {"orchestrator": FREE_ORCH, "subcall": FREE_SUB, "summarizer": FREE_SUB},
     "paid": {"orchestrator": SONNET, "subcall": HAIKU, "summarizer": HAIKU},
     "opus": {"orchestrator": OPUS, "subcall": HAIKU, "summarizer": HAIKU},
+    "stanford": {"orchestrator": SU_SONNET, "subcall": SU_HAIKU, "summarizer": SU_HAIKU},
 }
 
 
@@ -70,13 +149,32 @@ class ChatResult:
     usage: dict
 
 
+class MissingKey(RuntimeError):
+    pass
+
+
+def provider_key(provider: str) -> str | None:
+    return os.environ.get(PROVIDERS[provider][1]) or None
+
+
 class LLMClient:
-    """Thin wrapper over the OpenAI SDK pointed at OpenRouter. Tests inject a fake with the same `chat`."""
+    """Thin wrapper over the OpenAI SDK pointed at one provider. Tests inject a fake with the same `chat`."""
 
     def __init__(self, api_key: str | None = None, base_url: str = OPENROUTER_BASE_URL):
         from openai import OpenAI
 
         self.client = OpenAI(api_key=api_key or os.environ.get("OPENROUTER_API_KEY"), base_url=base_url)
+
+    @classmethod
+    def for_provider(cls, provider: str) -> "LLMClient":
+        base_url, env, name = PROVIDERS[provider]
+        key = provider_key(provider)
+        if not key:
+            raise MissingKey(f"{name} needs {env} (put it in .env)")
+        return cls(api_key=key, base_url=base_url)
+
+    def list_models(self) -> list[str]:
+        return sorted(m.id for m in self.client.models.list())
 
     def chat(self, model: str, messages: list[dict], tools: list[dict] | None = None, tool_choice: str | None = None,
              max_tokens: int = 16000, extra_body: dict | None = None, response_format: dict | None = None) -> ChatResult:
@@ -93,7 +191,11 @@ class LLMClient:
         choice = resp.choices[0]
         msg = choice.message
         assistant: dict = {"role": "assistant", "content": msg.content}
-        calls = [tc.model_dump(exclude_none=True) for tc in (msg.tool_calls or [])]
+        # Keep only the standard fields: providers add extras (index, caller) that others may reject when the
+        # user switches models mid-conversation.
+        calls = [{"id": tc.id, "type": "function",
+                  "function": {"name": tc.function.name, "arguments": tc.function.arguments}}
+                 for tc in (msg.tool_calls or [])]
         if calls:
             assistant["tool_calls"] = calls
         # Reasoning models need their reasoning blocks passed back unchanged across tool calls.
@@ -136,23 +238,66 @@ class ModelRouter:
             raise ValueError(f"unknown profile {profile!r}; choose from {', '.join(PROFILES)}")
         self.profile = profile
         self.specs = {**PROFILES[profile], **(overrides or {})}
-        self._client = client
+        self._client = client          # injected (tests): used for every provider
+        self._clients: dict[str, LLMClient] = {}
         self.store, self.session_id = store, session_id
         self.session_budget = session_budget if session_budget is not None else float(
             os.environ.get("AGENT_SESSION_BUDGET_USD", "2"))
         self.daily_budget = daily_budget if daily_budget is not None else float(
             os.environ.get("AGENT_DAILY_BUDGET_USD", "5"))
         self.last_model: str | None = None
+        self.last_provider: str | None = None
         self.totals: dict[str, dict] = {}
+
+    def client_for(self, provider: str) -> LLMClient:
+        if self._client is not None:
+            return self._client
+        if provider not in self._clients:
+            self._clients[provider] = LLMClient.for_provider(provider)
+        return self._clients[provider]
 
     @property
     def client(self) -> LLMClient:
-        if self._client is None:
-            self._client = LLMClient()
-        return self._client
+        return self.client_for("openrouter")
 
     def spec(self, role: str) -> ModelSpec:
         return self.specs[role]
+
+    def set_model(self, role: str, spec: ModelSpec) -> ModelSpec:
+        """Switch one role to another model (the caller asks the user first). Returns the previous spec."""
+        if role not in self.specs:
+            raise ValueError(f"unknown role {role!r}; choose from {', '.join(self.specs)}")
+        if self._client is None and not provider_key(spec.provider):
+            _, env, name = PROVIDERS[spec.provider]
+            raise MissingKey(f"{name} needs {env} (put it in .env)")
+        old, self.specs[role] = self.specs[role], spec
+        return old
+
+    def budget_line(self) -> str:
+        return f"${self.session_budget:.2f} per session, ${self.daily_budget:.2f} per UTC day"
+
+    def _request(self, spec: ModelSpec, messages: list[dict]) -> tuple[list[dict], dict]:
+        """Provider-specific request options: OpenRouter takes fallbacks and `reasoning`; Stanford takes
+        `reasoning_effort` and no fallbacks, and must not see OpenRouter's reasoning blocks."""
+        extra: dict = {}
+        if spec.provider == "openrouter":
+            if spec.effort:
+                extra["reasoning"] = {"effort": spec.effort}
+            fallbacks = [m for m in spec.fallbacks if m != spec.id]
+            if fallbacks:
+                extra["models"] = fallbacks
+        else:
+            if spec.effort:
+                extra["reasoning_effort"] = spec.effort
+            messages = [{k: v for k, v in m.items() if k != "reasoning_details"} for m in messages]
+        if spec.cache_control:
+            messages = _with_cache_control(messages)
+        return messages, extra
+
+    def _priced(self, spec: ModelSpec, usage: dict) -> dict:
+        if spec.provider == "stanford" and not usage.get("cost"):
+            usage = {**usage, "cost": stanford_cost(spec.id, usage), "estimated": True}
+        return usage
 
     def _check_budget(self, spec: ModelSpec) -> None:
         if spec.free or self.store is None:
@@ -173,6 +318,7 @@ class ModelRouter:
         for k in ("prompt", "completion", "cached"):
             t[k] += usage.get(k, 0)
         t["cost"] += usage.get("cost", 0.0)
+        t["estimated"] = t.get("estimated", False) or bool(usage.get("estimated"))
         if self.store is not None:
             self.store.record_usage(self.session_id, role, model or "?", usage)
 
@@ -180,16 +326,12 @@ class ModelRouter:
              tool_choice: str | None = None) -> ChatResult:
         spec = self.spec(role)
         self._check_budget(spec)
-        extra: dict = {}
-        if spec.effort:
-            extra["reasoning"] = {"effort": spec.effort}
-        fallbacks = [m for m in spec.fallbacks if m != spec.id]
-        if fallbacks:
-            extra["models"] = fallbacks
-        msgs = _with_cache_control(messages) if spec.cache_control else messages
-        res = self.client.chat(spec.id, msgs, tools=tools, tool_choice=tool_choice, max_tokens=spec.max_tokens,
-                               extra_body=extra)
+        msgs, extra = self._request(spec, messages)
+        res = self.client_for(spec.provider).chat(spec.id, msgs, tools=tools, tool_choice=tool_choice,
+                                                  max_tokens=spec.max_tokens, extra_body=extra)
+        res.usage = self._priced(spec, res.usage)
         self.last_model = res.model or spec.id
+        self.last_provider = spec.provider
         self._record(role, self.last_model, res.usage)
         return res
 
@@ -208,14 +350,12 @@ class ModelRouter:
             sys_msg += ("\n\nAnswer with one JSON object only, no prose, matching this JSON schema:\n"
                         + json.dumps(json_schema))
         messages = [{"role": "system", "content": sys_msg}, {"role": "user", "content": user}]
-        extra: dict = {"reasoning": {"effort": spec.effort}} if spec.effort else {}
-        if spec.fallbacks:
-            extra["models"] = spec.fallbacks
+        _, extra = self._request(spec, [])
         last_err = None
         for _ in range(retries + 1):
-            res = self.client.chat(spec.id, messages, max_tokens=spec.max_tokens, extra_body=extra,
-                                   response_format=response_format)
-            self._record(role, res.model or spec.id, res.usage)
+            res = self.client_for(spec.provider).chat(spec.id, messages, max_tokens=spec.max_tokens,
+                                                      extra_body=extra, response_format=response_format)
+            self._record(role, res.model or spec.id, self._priced(spec, res.usage))
             try:
                 return schema.model_validate(_extract_json(res.text or ""))
             except (ValueError, pydantic.ValidationError) as exc:
@@ -236,7 +376,8 @@ class ModelRouter:
                          f"(cached {t['cached'] - b.get('cached', 0)}), out {t['completion'] - b.get('completion', 0)}, "
                          f"${t['cost'] - b.get('cost', 0.0):.4f}")
         total = sum(t["cost"] for t in self.totals.values())
-        return "; ".join(parts) + f" | session ${total:.4f}" if parts else f"no LLM calls | session ${total:.4f}"
+        est = " (Stanford costs estimated)" if any(t.get("estimated") for t in self.totals.values()) else ""
+        return ("; ".join(parts) + f" | session ${total:.4f}{est}") if parts else f"no LLM calls | session ${total:.4f}{est}"
 
     def snapshot_totals(self) -> dict[str, dict]:
         return json.loads(json.dumps(self.totals))

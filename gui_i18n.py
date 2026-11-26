@@ -21,9 +21,15 @@ STRINGS: dict[str, tuple[str, str]] = {
     "no_incidents_sidebar": ("No incidents yet. Click “New failures today” first.", "没有 incident。先点“当天新失败”。"),
     "pending_n": ("Pending actions ({n})", "待批准的操作 ({n})"),
     "pending_title": ("Pending #{id}", "待批准 #{id}"),
-    "no_key": ("OPENROUTER_API_KEY is not set: only the features without a model call work (sidebar, incidents, "
-               "investigations).", "没有设置 OPENROUTER_API_KEY：只能用不调用模型的功能（左侧栏、incident、调查）。"),
-    "no_key_short": ("OPENROUTER_API_KEY is not set", "没有设置 OPENROUTER_API_KEY"),
+    "no_key": ("{keys} is not set (in .env): only the features without a model call work (sidebar, incidents, "
+               "investigations), or pick a model whose key is set.",
+               "没有设置 {keys}（在 .env 里）：只能用不调用模型的功能（左侧栏、incident、调查），或者换一个已有 key 的模型。"),
+    "no_key_short": ("{keys} is not set", "没有设置 {keys}"),
+    "tip_model": ("Model that answers questions. 🔒 = its key is missing. Type provider:id for any other model.",
+                  "回答问题的模型。🔒 = 缺少对应的 key。也可以输入 provider:id 使用其他模型。"),
+    "switch_title": ("Switch to a paid model?", "切换到付费模型？"),
+    "switch_ok": ("Switch", "切换"),
+    "switched": ("Now using {model}; the conversation is kept.", "已切换到 {model}，对话保留。"),
     "intro": ("Ask a question, or open an incident from the sidebar. With “Read code” on, the model must read a code "
               "diff before answering (code mode).",
               "提问，或者从左侧栏打开一个 incident。打开“读代码”开关时，模型必须先读代码 diff 再回答（code mode）。"),
