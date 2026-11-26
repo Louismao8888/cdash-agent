@@ -34,16 +34,20 @@ def repos(store):
 
 
 class FakeLLM:
-    """Scripted stand-in for llm.LLMClient: each entry is ("text", str) or ("tools", [(name, args_dict)])."""
+    """Scripted stand-in for llm.LLMClient: each entry is ("text", str), ("tools", [(name, args_dict)]) or
+    ("raise", exception)."""
 
     def __init__(self, script, usage=None):
         self.script, self.calls = list(script), []
         self.usage = usage or {"prompt": 100, "completion": 10, "cached": 0, "cost": 0.0}
 
-    def chat(self, model, messages, tools=None, tool_choice=None, max_tokens=0, extra_body=None, response_format=None):
+    def chat(self, model, messages, tools=None, tool_choice=None, max_tokens=0, extra_body=None, response_format=None,
+             timeout_s=None):
         self.calls.append({"model": model, "messages": messages, "tools": tools, "tool_choice": tool_choice,
-                           "response_format": response_format})
+                           "response_format": response_format, "timeout_s": timeout_s})
         kind, payload = self.script.pop(0)
+        if kind == "raise":
+            raise payload
         if kind == "text":
             return ChatResult(payload, [], {"role": "assistant", "content": payload}, "stop", model, dict(self.usage))
         calls = [{"id": f"call{i}", "type": "function", "function": {"name": n, "arguments": __import__("json").dumps(a)}}

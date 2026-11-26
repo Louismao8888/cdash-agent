@@ -207,6 +207,35 @@ def stability(t: Transition) -> dict:
             out["inference"] = "computed values are reproducible on later days (deterministic change)"
     elif differ:
         out["inference"] = "computed values vary between days: possibly nondeterministic or still changing"
+    out.update(_passed_again(t, "inference" not in out))
+    return out
+
+
+def _passed_again(t: Transition, infer: bool) -> dict:
+    """Did the test pass again later? With the code of the first failure, or failing again afterwards, the failure
+    is intermittent. Passing with newer code only (and staying green) can also mean a later change fixed it."""
+    passes = [r for r in t.later if r.status == "PASSED"]
+    if not passes:
+        return {}
+    ff = t.first_fail
+    same_code = [r.day for r in passes if same_commit(r.albany, ff.albany) and same_commit(r.trilinos, ff.trilinos)]
+    refail = [r.day for r in t.later if r.status == "FAILED" and r.day > passes[0].day]
+    out: dict = {"passed_again": [r.day for r in passes]}
+    if same_code:
+        out["intermittent"] = True
+        why = f"passed again on {', '.join(same_code)} with the same Albany and Trilinos as the first failure"
+    elif refail:
+        out["intermittent"] = True
+        why = f"passed again on {passes[0].day} and failed again on {', '.join(refail)}"
+    else:
+        why = (f"passed again on {passes[0].day} with newer code and has not failed since: either intermittent or "
+               "fixed by a later change")
+    if out.get("intermittent"):
+        why += ": intermittent; a code change is unlikely to be the cause"
+    if infer:
+        out["inference"] = why
+    else:
+        out["pass_again_note"] = why
     return out
 
 

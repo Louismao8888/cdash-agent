@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -168,23 +169,30 @@ DIFF_ARGS = {"repo": "albany", "commit": "b4846c149", "base": "d0b0c46dd",
 def test_code_mode_forces_show_diff(ds, store, repos, fake_llm):
     long_answer = ("Proposed cause: Albany PR #1222. In LandIce_w_Resid_Def.hpp the residual now adds "
                    "tau*divU*wGradBF (upwind from the bed). " + "Evidence and interpretation follow. " * 20)
-    client = fake_llm([("text", "It is PR #1222."),                 # answers without code: rejected
+    client = fake_llm([("tools", [("investigate", {"incident_id": "I261007-151b58"})]),  # range with code changes
+                       ("text", "It is PR #1222."),                 # answers without code: rejected
                        ("tools", [("show_diff", DIFF_ARGS)]),        # forced show_diff round
                        ("text", "Recorded."),                        # too short after reading code: rejected
                        ("text", long_answer)])
     agent = make_agent(ds, store, repos, client)
+    agent.tools["investigate"] = replace(agent.tools["investigate"],
+                                         fn=lambda **kw: (agent.state.update(code_ranges_found=True), "ok")[1])
     out = agent.ask("why?", require_code=True)
     assert any(m["role"] == "user" and "not a complete answer" in (m["content"] or "") for m in agent.messages)
-    assert client.calls[1]["tool_choice"] == {"type": "function", "function": {"name": "show_diff"}}
+    assert client.calls[2]["tool_choice"] == {"type": "function", "function": {"name": "show_diff"}}
     assert "CODE MODE" in client.calls[0]["messages"][0]["content"]
     assert "[code mode] Code read for this answer:" in out and "LandIce_w_Resid_Def.hpp" in out
     assert any(m["role"] == "tool" and m["content"].startswith("diff ") for m in agent.messages)
 
 
 def test_code_mode_warns_when_model_never_reads_code(ds, store, repos, fake_llm):
-    client = fake_llm([("text", "a"), ("text", "b"), ("text", "c")])
-    out = make_agent(ds, store, repos, client).ask("why?", require_code=True)
-    assert len(client.calls) == 3 and "did not read any code diff" in out
+    client = fake_llm([("tools", [("investigate", {"incident_id": "I261007-151b58"})]),
+                       ("text", "a"), ("text", "b"), ("text", "c")])
+    agent = make_agent(ds, store, repos, client)
+    agent.tools["investigate"] = replace(agent.tools["investigate"],
+                                         fn=lambda **kw: (agent.state.update(code_ranges_found=True), "ok")[1])
+    out = agent.ask("why?", require_code=True)
+    assert len(client.calls) == 4 and "did not read any code diff" in out
 
 
 def test_normal_mode_does_not_nudge(ds, store, repos, fake_llm):
@@ -290,13 +298,15 @@ def test_final_answer_does_not_store_a_cause_about_another_build(ds, store, repo
 
 
 def test_code_mode_rejects_final_answer_without_diff(ds, store, repos, fake_llm):
+    # No investigated range with code changes: the first final_answer is rejected with a soft reminder (show_diff is
+    # not forced; forcing after investigate is covered in test_qa_fixes), and the second answer is accepted.
     client = fake_llm([("tools", [("final_answer", {"answer": "PR #1222"})]), ("text", "b"), ("text", "c")])
     agent = make_agent(ds, store, repos, client)
     events = []
     out = agent.ask("why?", require_code=True, on_event=events.append)
     rejected = next(m for m in agent.messages if m["role"] == "tool")
-    assert rejected["content"].startswith("Not delivered") and "did not read any code diff" in out
-    assert client.calls[1]["tool_choice"] == {"type": "function", "function": {"name": "show_diff"}}
+    assert rejected["content"].startswith("Not delivered") and "No code diff read" in out
+    assert client.calls[1]["tool_choice"] == "auto"
     assert any(isinstance(e, Notice) and e.level == "warning" for e in events)
 
 

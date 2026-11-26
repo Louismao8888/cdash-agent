@@ -552,9 +552,13 @@ def answer_view(a: Answer, actions: Actions) -> None:
                 ui.label(tr("code_read")).classes("text-xs text-grey-7")
                 for r in a.code_reads:
                     chip(r.strip(), "difference", "green-1", "green-9")
-        else:
+        elif a.code_relevant:
             with ui.row().classes("items-center gap-1 no-wrap human-box w-full p-2"):
                 ui.icon("warning", color="orange")
                 ui.label(tr("no_code_read")).classes("text-sm")
+        else:
+            with ui.row().classes("items-center gap-1 text-xs text-grey-7"):
+                ui.icon("info")
+                ui.label(tr("no_code_needed"))
     if a.judgements:
         judgements_view(a.judgements)

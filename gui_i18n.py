@@ -137,6 +137,8 @@ STRINGS: dict[str, tuple[str, str]] = {
     "btn_confirm_this": ("Confirm this cause", "确认这个原因"),
     "btn_view_incident": ("View incident", "查看 incident"),
     "code_read": ("Code read", "读过的代码"),
+    "no_code_needed": ("No code diff read: no investigated range with code changes was involved.",
+                       "没有读代码 diff：这个问题不涉及有代码改动的调查范围。"),
     "no_code_read": ("The model did not read any code diff: the cause is inferred from PR descriptions only.",
                      "模型没有读任何代码 diff：原因只是根据 PR 描述推断的。"),
 }

@@ -58,6 +58,7 @@ class Answer(BaseModel):
     recorded: str | None = None              # what final_answer stored (proposed conclusion), if anything
     code_mode: bool = False
     code_reads: list[str] = []               # show_diff calls that returned a diff, "<range> in <repo> <path>"
+    code_relevant: bool = True               # an investigated range had code changes (else reading code is optional)
     judgements: list[dict[str, Any]] = []    # sub-call ratings of suspect PRs (investigate(judge=True))
 
     def as_text(self) -> str:
@@ -72,9 +73,14 @@ class Answer(BaseModel):
         if self.recorded:
             out += f"\n[{self.recorded}]"
         if self.code_mode:
-            out += ("\n\n[code mode] Code read for this answer: " + "; ".join(self.code_reads) if self.code_reads else
-                    "\n\n[code mode] WARNING: the model did not read any code diff; treat the cause as "
-                    "inferred from PR descriptions only.")
+            if self.code_reads:
+                out += "\n\n[code mode] Code read for this answer: " + "; ".join(self.code_reads)
+            elif self.code_relevant:
+                out += ("\n\n[code mode] WARNING: the model did not read any code diff; treat the cause as "
+                        "inferred from PR descriptions only.")
+            else:
+                out += ("\n\n[code mode] No code diff read: no investigated range with code changes was "
+                        "involved in this question.")
         if self.judgements:
             out += "\n\n[sub-call judgements, cheap model, verify against the evidence]\n" + "\n".join(
                 f"- {j['repo']} PR #{j['pr']} {j.get('title') or ''}: "

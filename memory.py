@@ -14,8 +14,14 @@ Three layers:
 from __future__ import annotations
 
 import json
+import os
+import time
 
 from store import Store
+
+# Wall-clock limits for summary calls: compaction runs before a question, the session summary when the user quits.
+COMPACT_LIMIT_S = float(os.environ.get("AGENT_COMPACT_LIMIT_S", "40"))
+SUMMARY_LIMIT_S = float(os.environ.get("AGENT_SUMMARY_LIMIT_S", "20"))
 
 SUMMARY_SYSTEM = (
     "You compress a conversation between a user and a CDash/Albany test-triage assistant into notes for the "
@@ -95,7 +101,7 @@ class SessionMemory:
         self.summary = (self.summary + "\n" if self.summary else "") + self._summarize(old)
         return recent
 
-    def _summarize(self, messages: list[dict]) -> str:
+    def _summarize(self, messages: list[dict], limit_s: float = COMPACT_LIMIT_S) -> str:
         transcript = []
         for m in messages:
             if m["role"] == "user":
@@ -112,7 +118,8 @@ class SessionMemory:
             return "(earlier turns dropped: " + "; ".join(t[:120] for t in transcript if t.startswith("USER"))[:1500] + ")"
         try:
             res = self.router.chat("summarizer", [{"role": "system", "content": SUMMARY_SYSTEM},
-                                                  {"role": "user", "content": text}])
+                                                  {"role": "user", "content": text}],
+                                   deadline=time.monotonic() + limit_s)
             return (res.text or "").strip()
         except Exception as exc:  # summarisation must never break the session
             return f"(earlier turns dropped; summary failed: {type(exc).__name__})"
@@ -121,7 +128,7 @@ class SessionMemory:
         """Summarise the whole session into the store so the next session can see it."""
         if self.session_id is None or not any(m["role"] == "user" for m in messages):
             return None
-        summary = self._summarize(messages)
+        summary = self._summarize(messages, SUMMARY_LIMIT_S)
         if self.summary:
             summary = self.summary + "\n" + summary
         self.store.save_session_summary(self.session_id, summary, self.version)

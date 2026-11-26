@@ -19,7 +19,7 @@ def test_parse_model_ref():
     assert (s.provider, s.id, s.free, s.effort) == ("stanford", "claude-opus-5-5", False, None)
     o = parse_model_ref("openrouter:anthropic/claude-sonnet-5.5")
     assert (o.provider, o.id, o.free, o.effort) == ("openrouter", "anthropic/claude-sonnet-5.5", False, "medium")
-    f = parse_model_ref("nvidia/nemotron-3-super-120b-a12b:free")      # bare: guessed by shape
+    f = parse_model_ref("nvidia/nemotron-3.5-super-vl:free")      # bare: guessed by shape
     assert (f.provider, f.free) == ("openrouter", True)
     assert parse_model_ref("gpt-5.5").provider == "stanford"
     assert parse_model_ref("stanford:gpt-5.5", effort="high").effort == "high"
@@ -85,7 +85,7 @@ def test_model_command_asks_before_paid(store, fake_llm, keys):
     out = agent_mod.model_command(r, "stanford:claude-opus-5-5", ask=lambda q: True)
     assert r.spec("orchestrator").ref == "stanford:claude-opus-5-5" and "conversation kept" in out
     # back to a free model: no question
-    out = agent_mod.model_command(r, "openrouter:nvidia/nemotron-3-super-120b-a12b:free",
+    out = agent_mod.model_command(r, "openrouter:nvidia/nemotron-3.5-super-vl:free",
                                   ask=lambda q: pytest.fail("free models need no confirmation"))
     assert r.spec("orchestrator").free
     out = agent_mod.model_command(r, "subcall stanford:claude-haiku-4-5", ask=lambda q: True)

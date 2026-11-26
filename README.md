@@ -66,7 +66,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 **由用户决定用哪个模型（human in the loop）**：REPL 在没有给 `--profile` / `--model` 时，启动前列出模型让用户选（直接回车 = 免费模型）；之后随时可以用 `/model` 切换，GUI 用顶部下拉框。换成付费模型前一定先确认。模型自己没有换模型的工具。
 
 模型写成 `provider:id`：
-- `openrouter:anthropic/claude-sonnet-5.5`、`openrouter:nvidia/nemotron-3-super-120b-a12b:free`
+- `openrouter:anthropic/claude-sonnet-5.5`、`openrouter:nvidia/nemotron-3.5-super-vl:free`
 - `stanford:claude-opus-5-5`、`stanford:gpt-5.5`（Stanford 的模型名不带厂商前缀）
 - 不写 provider 时：带 `/` 或以 `:free` 结尾的算 OpenRouter，其余算 Stanford。
 
@@ -74,8 +74,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 | 角色 | 用途 | free（默认） | stanford | paid | opus |
 |---|---|---|---|---|---|
-| orchestrator | 有记忆的会话：多轮对话 + 工具调用 | `nvidia/nemotron-3-ultra-550b-a55b:free`（备用 super / lightning） | `claude-sonnet-5` | `anthropic/claude-sonnet-5.5` | `anthropic/claude-opus-5.5` |
-| subcall | 无状态：一次 system + user，输出 JSON（给嫌疑 PR 打分） | `nvidia/nemotron-3-super-120b-a12b:free` | `claude-haiku-4-5` | `anthropic/claude-haiku-4.5` | 同左 |
+| orchestrator | 有记忆的会话：多轮对话 + 工具调用 | `nvidia/nemotron-3-ultra-550b-a55b:free`（备用 3.5-super-vl / lightning） | `claude-sonnet-5` | `anthropic/claude-sonnet-5.5` | `anthropic/claude-opus-5.5` |
+| subcall | 无状态：一次 system + user，输出 JSON（给嫌疑 PR 打分） | `nvidia/nemotron-3.5-super-vl:free` | `claude-haiku-4-5` | `anthropic/claude-haiku-4.5` | 同左 |
 | summarizer | 无状态：压缩旧对话 | 同 subcall | 同左 | 同左 | 同左 |
 | （不用模型） | 检测、解析、分组、commit 范围、PR 归属、yaml 定位 | — | — | — | — |
 

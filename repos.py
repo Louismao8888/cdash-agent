@@ -131,16 +131,37 @@ class LocalRepo:
                            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
         if p.returncode != 0:
             raise GitError(f"clone of {self.spec.slug} failed: {p.stderr.strip()[:500]}")
-        if self.spec.pr_refs:
-            self.git("config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/pull/*/head")
         self._fetch()
         return self
 
+    @property
+    def refspecs(self) -> list[str]:
+        """What a fetch updates. `git clone --bare` writes no fetch refspec, so without these the branch ref
+        never moves (objects would only land in FETCH_HEAD)."""
+        specs = [f"+refs/heads/{self.spec.branch}:refs/heads/{self.spec.branch}"]
+        if self.spec.pr_refs:
+            specs.append("+refs/pull/*/head:refs/pull/*/head")
+        return specs
+
+    def _has_refspecs(self) -> bool:
+        have = self.git("config", "--get-all", "remote.origin.fetch", check=False).split()
+        return all(spec in have for spec in self.refspecs)
+
+    def _ensure_refspecs(self) -> None:
+        """Write the refspecs into the config too (migrates clones made before they were set), so a manual
+        `git fetch` in the clone behaves the same."""
+        have = self.git("config", "--get-all", "remote.origin.fetch", check=False).split()
+        for spec in self.refspecs:
+            if spec not in have:
+                self.git("config", "--add", "remote.origin.fetch", spec)
+
     def _fetch(self) -> None:
+        self._ensure_refspecs()
+        # Explicit refspecs on the command line: the branch ref is updated even if the config is incomplete.
         args = ["fetch", "--quiet", "--prune", "origin"]
         if self.spec.depth:
             args += ["--depth", str(self.spec.depth)]
-        self.git(*args, timeout=1800)
+        self.git(*args, *self.refspecs, timeout=1800)
         (self.path / "agent_last_fetch").write_text(str(time.time()))
 
     def fetch(self, max_age_s: float = FETCH_EVERY_S) -> bool:
@@ -149,7 +170,8 @@ class LocalRepo:
             return False
         self.ensure()
         stamp = self.path / "agent_last_fetch"
-        if stamp.exists() and time.time() - float(stamp.read_text() or 0) < max_age_s:
+        if (stamp.exists() and time.time() - float(stamp.read_text() or 0) < max_age_s
+                and self._has_refspecs()):  # a clone made before the refspec fix is fetched right away
             return False
         self._log(f"[repos] fetching {self.spec.slug} ...")
         self._fetch()
@@ -249,6 +271,7 @@ class LocalRepo:
     def rev_before(self, when_iso: str) -> str | None:
         """Last commit on the tracked branch committed at or before a time (what a `git pull` then got)."""
         self.ensure()
+        self.fetch()  # the branch ref must be current, or a recent time resolves to an old commit (throttled)
         out = self.git("rev-list", "-1", "--first-parent", f"--before={when_iso}", self.branch_ref, check=False)
         return out.strip() or None
 
