@@ -1,0 +1,6 @@
+{
+  "model": "l1",
+  "c": 1.0,
+  "min_size": 7,
+  "sigma_floor": 0.001
+}

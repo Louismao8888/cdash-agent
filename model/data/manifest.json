@@ -1,0 +1,30 @@
+{
+  "label_sha256": "942147dbcb9bdfadeac02eb8523d64d0974833772f9b5ccca075a05adf8d1cb4",
+  "rows": 190,
+  "series_ids": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9
+  ],
+  "label_counts": {
+    "no": 89,
+    "shift": 57,
+    "transient": 44
+  },
+  "review_assumption": "User previously requested treating all supplied labels as reviewed for experiments; original provenance text is preserved unchanged.",
+  "source_provenance_unreviewed_rows": 134,
+  "selected_pelt": {
+    "model": "l1",
+    "c": 1.0,
+    "min_size": 7,
+    "sigma_floor": 0.001
+  },
+  "selection_source": "Saved chosen setting in PELT_GLR_Tuning_LabelMaster_union_all.ipynb, chronological tune blocks",
+  "evaluation_note": "Procedural holdout; full-history offline boundary scoring; direction-agnostic; greedy matching. Not live alarm performance."
+}

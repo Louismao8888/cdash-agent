@@ -1,0 +1,13 @@
+series_id,case,timer,raw_timer,end_to_end,timer_group,suspect_packages,solver,problem,problem_note,period,role,priority,status
+1,green-1-7km_mu_dls_mem_np384,Total Fill Time,Albany: Total Fill Time:,False,fill,Albany;Tpetra;Phalanx;Sacado;Kokkos,,unknown,legacy case; physics unconfirmed; verify historical input or mentor,2019-12 to 2023-01,fill tuning,required,reviewed - freeze pending
+2,humboldt-1-10km_vel_cpu_np96,Total Fill Time,Albany: Total Fill Time:,False,fill,Albany;Tpetra;Phalanx;Sacado;Kokkos,,vel,from case name,2024-11 to 2026-09,fill tuning,required,to do
+3,humboldt-1-10km_cop_fea_np96,Total Fill Time,Albany: Total Fill Time:,False,fill,Albany;Tpetra;Phalanx;Sacado;Kokkos,,cop,from case name,2024-11 to 2026-09,fill test,required,to do
+4,humboldt-1-10km_vel_cpu_np96,NOX Total Preconditioner Construction,NOX Total Preconditioner Construction:,False,prec,MueLu;FROSch;Ifpack2;Tpetra;Kokkos;Albany-input,check perf_tests input file,vel,from case name,2025-01 to 2026-09,prec+solve tuning,required,to do
+5,humboldt-1-10km_vel_cpu_np96,NOX Total Linear Solve,NOX Total Linear Solve:,False,solve,MueLu;FROSch;Ifpack2;Tpetra;Kokkos;Albany-input;NOX;Belos,check perf_tests input file,vel,from case name,2024-11 to 2026-09,prec+solve tuning,required,to do
+6,humboldt-1-10km_cop_fro_slu_np96,NOX Total Preconditioner Construction,NOX Total Preconditioner Construction:,False,prec,MueLu;FROSch;Ifpack2;Tpetra;Kokkos;Albany-input,FROSch (from name - confirm),cop,from case name,2025-01 to 2026-09,prec+solve test,required,to do
+7,humboldt-1-10km_cop_fro_slu_np96,NOX Total Linear Solve,NOX Total Linear Solve:,False,solve,MueLu;FROSch;Ifpack2;Tpetra;Kokkos;Albany-input;NOX;Belos,FROSch (from name - confirm),cop,from case name,2024-11 to 2026-09,prec+solve test,required,to do
+8,humboldt-1-10km_vel_cpu_np96,Albany Total Time,Albany Total Time:,True,total,any,,vel,from case name,2024-11 to 2026-09,total tuning,required,to do
+9,mali-ais4km_cpu_np96,MALI Total Time,1 total time,True,total,any,,vel,mentor rule: mali = vel,2024-11 to 2026-09,total test,required,to do
+10,thwaites-1-10km_vel_cpu_np96,Total Fill Time,Albany: Total Fill Time:,False,fill,Albany;Tpetra;Phalanx;Sacado;Kokkos,,vel,from case name,2024-11 to 2026-09,backup if fill has fewer than 8 slower shifts,optional,
+11,thwaites-1-10km_vel_cpu_np96,NOX Total Preconditioner Construction,NOX Total Preconditioner Construction:,False,prec,MueLu;FROSch;Ifpack2;Tpetra;Kokkos;Albany-input,check perf_tests input file,vel,from case name,2025-01 to 2026-09,backup if prec+solve has fewer than 8 slower shifts,optional,
+12,mali-ais8km_cpu_np96,MALI Total Time,1 total time,True,total,any,,vel,mentor rule: mali = vel,2024-11 to 2026-09,backup if total has fewer than 8 slower shifts,optional,
