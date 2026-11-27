@@ -12,7 +12,7 @@ The root agent dependencies remain separate.
 3. Preserve final reference labels (`data/label_master.csv`) and criteria/provenance.
 4. Run the selected PELT configuration on normalized observations and flag candidate boundaries.
 
-Sandia ingestion, GitHub/commit investigation, agent consumption, scheduling, stateful
+GitHub/commit investigation, agent consumption, scheduling, stateful
 alert deduplication and full hyperparameter experiments are deliberately outside this component.
 
 ## Install
@@ -28,9 +28,34 @@ Runtime dependencies are numpy, pandas, scipy and pinned ruptures 1.1.10. Plotly
 ipywidgets and ipykernel are needed only for human labeling. There is no sklearn,
 Isolation Forest, CUSUM, Sandia helper-library, or absolute author-path dependency.
 
-## Input contract (ingestion implemented elsewhere)
+## Download Sandia data
 
-Supply a normalized CSV/table with `series_id,case,timer,date,value`. Each row is one
+Git must be installed and the first download needs internet access. From the repository root:
+
+```sh
+prepare-sandia-observations --plan model/data/series_selection.csv --labels model/data/label_master.csv --cache model/.sandia-data-cache --output model/observations.csv
+```
+
+The downloader sparsely checks out only Blake `ctest-*.json` from the public
+https://github.com/sandialabs/ali-perf-data repository. Only passed runs with the selected
+raw timer are included, matching the original labeling loader. Reference mode (default)
+finds exact chronological prefixes matching all label hashes, then checks label dates
+and indices. A mismatch stops execution rather than changing labels.
+
+The labeling notebook runs this step automatically if its observations.csv is absent.
+Existing observations are never refreshed silently. The Git cache is pinned at its first
+downloaded revision; use a new cache directory for a fresh download. A `.source.json`
+sidecar records revision and mode. Cache and generated observations are ignored by Git.
+
+For current data use `--mode latest`, omit `--labels`, and choose a separate output
+filename. Latest mode includes all available passed observations for the nine required
+series; it does not apply the planning period strings as date filters. Old label indices
+must not be applied to this output. For an existing checkout, `--source-dir PATH` can
+point directly to `ali/blake_nightly_data` without any network download.
+
+## Input contract
+
+The downloader supplies a normalized CSV/table; alternatively supply one with `series_id,case,timer,date,value`. Each row is one
 valid observation; values are positive runtime in seconds, NOT log values. Within
 each series, dates must be chronological and unambiguous. Do not concatenate different
 case/timer streams. Keep snapshots/version identifiers so reference labels remain aligned.

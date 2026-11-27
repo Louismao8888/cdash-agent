@@ -184,6 +184,6 @@ parameters, evaluation results, and limitations.
 Install from the repository root with `python -m pip install -e './model[labeling]'`.
 Open `model/notebooks/Labeling.ipynb` for labeling, or use
 `flag-performance-changes --input observations.csv --config model/config/pelt.json --output events.jsonl`
-to flag changes in normalized observations. Raw Sandia data ingestion is supplied
-separately. The detector currently emits its own candidate schema; it is not yet
+to flag changes in normalized observations. The labeling notebook automatically downloads and prepares public Sandia data when
+its input is missing; see model/README.md for the standalone download command. The detector currently emits its own candidate schema; it is not yet
 connected to the agent's `perf-event/1` input or investigation flow.

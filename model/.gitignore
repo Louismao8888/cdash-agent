@@ -8,3 +8,6 @@ dist/
 observations.csv
 events*.jsonl
 data/new_human_labels.csv
+
+.sandia-data-cache/
+*.csv.source.json
