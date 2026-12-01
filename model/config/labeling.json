@@ -1,0 +1,13 @@
+{
+  "min_pct": 3.0,
+  "min_snr": 3.0,
+  "p_cutoff": 0.01,
+  "window": 15,
+  "min_window": 4,
+  "min_run": 3,
+  "persistence": 10,
+  "smooth": 5,
+  "return_runs": 3,
+  "sigma_floor": 0.001,
+  "max_iterations": 5
+}

@@ -172,3 +172,18 @@ GUI 左侧栏的 **Performance regressions** 按钮显示最近 25 个事件对�
 - agent 不能重新编译或运行测试，给出的是带证据的嫌疑排序和解释，最终由人确认（必要时 `git bisect`）。
 - 更新参考值（rebless）和开 PR 的工具还没有实现；审批门和测试定义定位已经就绪。
 - 机器环境的变化（module、驱动、MPI）不在 git 里，只能通过"commit 没变"、configure / 编译器信息间接判断。
+
+
+## Labeling and selected PELT model
+
+The standalone [model component](model/README.md) contains the representative-series
+selection plan, human labeling notebook, final reference labels, and selected offline
+PELT detector. See [model/MODEL_CARD.md](model/MODEL_CARD.md) for the selected
+parameters, evaluation results, and limitations.
+
+Install from the repository root with `python -m pip install -e './model[labeling]'`.
+Open `model/notebooks/Labeling.ipynb` for labeling, or use
+`flag-performance-changes --input observations.csv --config model/config/pelt.json --output events.jsonl`
+to flag changes in normalized observations. The labeling notebook automatically downloads and prepares public Sandia data when
+its input is missing; see model/README.md for the standalone download command. The detector currently emits its own candidate schema; it is not yet
+connected to the agent's `perf-event/1` input or investigation flow.
