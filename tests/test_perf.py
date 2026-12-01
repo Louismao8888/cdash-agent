@@ -245,3 +245,209 @@ def test_scan_reports_missing_event_file(ds, store, repos, fake_llm, tmp_path):
               perf_events_path=tmp_path)
     assert a.tools["perf_regressions"].fn().startswith("Data warning: no detector events")
     assert tools_perf.MAX_ALIGN == 25
+
+
+# ---- PELT candidates (model/ flag-performance-changes) -> events ------------------------------------------------
+
+def _pelt_files(tmp_path, boundaries=(30, 33)):
+    """Observations of one series on consecutive days (2026-01-01..), and PELT candidates at `boundaries`."""
+    obs = tmp_path / "observations.csv"
+    days = [date(2026, 1, 1) + timedelta(days=k) for k in range(60)]
+    obs.write_text("series_id,case,timer,date,value\n" + "".join(
+        f"5,{CASE},NOX Total Linear Solve,{d.isoformat()},1.0\n" for d in days))
+    cuts = [0, *boundaries, len(days)]
+    lines = []
+    for j, b in enumerate(boundaries, 1):
+        lines.append(json.dumps({
+            "schema_version": 1, "series_id": "5", "case": CASE, "timer": "NOX Total Linear Solve",
+            "boundary_index": b, "estimated_change_date": f"{days[b].isoformat()}T00:00:00",
+            "previous_observation_date": f"{days[b - 1].isoformat()}T00:00:00", "analysis_as_of": days[-1].isoformat(),
+            "direction": "faster" if j == 1 else "slower", "median_before": 0.3, "median_after": 0.27,
+            "change_percent": -9.0 if j == 1 else 4.0, "before_segment_start_index": cuts[j - 1],
+            "after_segment_end_index_exclusive": cuts[j + 1], "observations_before": b - cuts[j - 1],
+            "observations_after": cuts[j + 1] - b, "detector": "pelt",
+            "parameters": {"model": "l1", "c": 1.0, "min_size": 7, "sigma_floor": 0.001}, "status": "candidate",
+            "mode": "offline"}))
+    ev = tmp_path / "events.jsonl"
+    ev.write_text("\n".join(lines) + "\n")
+    plan = tmp_path / "plan.csv"
+    plan.write_text("series_id,case,timer,raw_timer,end_to_end,timer_group,suspect_packages,solver,problem\n"
+                    f"5,{CASE},NOX Total Linear Solve,NOX Total Linear Solve:,False,solve,MueLu;Belos,,cop\n")
+    return ev, obs, plan, days
+
+
+def test_pelt_candidates_get_the_team_window_policy(tmp_path):
+    ev, obs, plan, days = _pelt_files(tmp_path)
+    events, problems = perfevents.from_pelt(ev, obs, plan)
+    assert problems == [] and len(events) == 2
+    a, b = events
+    assert a.label == "candidate" and a.window_source == "tested-runs" and a.site == "blake.sandia.gov"
+    # tight window: last observation of the old segment .. first of the new one
+    assert (a.window_start, a.window_end, a.date) == (days[29].isoformat(), days[30].isoformat(), days[30].isoformat())
+    # expanded: a true boundary up to 3 runs either side of 30 means observations 26..33, but the next detected change
+    # is between 32 and 33 (b's boundary), so a's window stops at 32 ...
+    assert (a.expanded_start, a.expanded_end) == (days[26].isoformat(), days[32].isoformat())
+    # ... and b's window starts at 30 (a's boundary) instead of 29; on its other side it has room: 33+3 = 36
+    assert (b.expanded_start, b.expanded_end) == (days[30].isoformat(), days[36].isoformat())
+    # detector direction and change_percent are kept
+    assert (a.direction, a.stats["pct"], b.direction, b.stats["pct"]) == ("faster", -9.0, "slower", 4.0)
+    assert a.timer_group == "solve" and a.suspect_packages == ["MueLu", "Belos"] and not a.reviewed
+    out = tmp_path / "perf.jsonl"
+    perfevents.write_jsonl(events, out)
+    back, probs = perfevents.load(out)
+    assert probs == [] and back[0].expanded_start == a.expanded_start and back[0].window_source == "tested-runs"
+
+
+def test_pelt_candidate_on_other_observations_is_rejected(tmp_path):
+    ev, obs, plan, days = _pelt_files(tmp_path)
+    rows = obs.read_text().splitlines()
+    obs.write_text("\n".join(rows[:10] + rows[11:]) + "\n")       # drop one night: every index now points elsewhere
+    events, problems = perfevents.from_pelt(ev, obs, plan)
+    assert events == [] and len(problems) == 2 and "different observation snapshot" in problems[0]
+
+
+def pelt_event(case=CASE, timer="Total Fill Time", old="2026-05-31", new="2026-06-01", xs="2026-05-29", xe="2026-06-03",
+               direction="slower"):
+    return PerfEvent(event_id=f"{case}|{timer}|{new}|pelt", case=case, timer=timer, date=new, label="candidate",
+                     direction=direction, window_start=old, window_end=new, window_source="tested-runs",
+                     expanded_start=xs, expanded_end=xe, site="blake.sandia.gov", timer_group="fill",
+                     stats={"pct": 5.0}, review={"labeler": "pelt", "reviewed": False})
+
+
+def test_tight_window_uses_the_two_tested_runs():
+    a = perfregress.align(pelt_event(), FakeSeries(nights()))
+    assert a["ok"] and a["gaps"] == []
+    assert (a["last_good"]["day"], a["first_bad"]["day"]) == ("2026-05-31", "2026-06-01")
+    assert (a["last_good"]["trilinos"], a["first_bad"]["trilinos"]) == ("aaaaaaaaaaa", "bbbbbbbbbbb")
+    assert a["range"] == {"window": "tested-runs", "quality": "tested", "approximate": False}
+    assert (a["expanded"]["last_good"]["day"], a["expanded"]["first_bad"]["day"]) == ("2026-05-29", "2026-06-03")
+    assert "step" not in a                                     # the detector boundary is the step
+    assert a["pct"] == pytest.approx(5.0) and a["agrees"]
+    assert "two tested runs" in perfregress.render_event(a) and "expanded 2026-05-29..2026-06-03" in perfregress.render_event(a)
+
+
+def test_failed_runs_are_not_part_of_the_series():
+    n = nights()
+    bad = n["blake.sandia.gov"]["2026-05-31"][CASE]
+    bad["passed"] = False
+    bad["timers"]["Albany: Total Fill Time:"] = 99.0          # a failed run's timer must not move the medians
+    a = perfregress.align(event(), FakeSeries(n))
+    assert a["ok"] and a["before"]["median"] == 10.0 and "2026-05-31" in a["failed_nights"]
+    # a detector window whose old-side run failed in our data is a snapshot mismatch, reported as a gap
+    m = perfregress.align(pelt_event(), FakeSeries(n))
+    assert m["last_good"]["day"] == "2026-05-30" and "snapshots differ" in " ".join(m["gaps"])
+
+
+def test_range_quality_for_mali_and_missing_commits():
+    mali = perfregress.align(pelt_event(case=MALI, timer="MALI Total Time", direction="faster"), FakeSeries(nights()))
+    assert mali["range"]["quality"] == "inferred" and mali["range"]["approximate"]
+    n = nights()
+    for d in n["blake.sandia.gov"].values():                   # no case logs commits that season
+        for e in d.values():
+            e.pop("Albany git commit id", None)
+            e.pop("Trilinos git commit id", None)
+    miss = perfregress.align(pelt_event(), FakeSeries(n))
+    assert miss["range"]["quality"] == "missing" and miss["range"]["approximate"]
+    assert miss["range"]["fallback"] == {"start": "2026-05-27", "end": "2026-06-06"}   # +-5 calendar days
+    lab = perfregress.align(event(), FakeSeries(nights()))
+    assert lab["range"]["quality"] == "calendar" and lab["range"]["approximate"] and "step" in lab
+
+
+# ---- step 3: investigation windows (tight / expanded / calendar fallback) ------------------------------------------
+
+def test_incident_carries_the_windows_and_detector_numbers():
+    inc = perfregress.group([perfregress.align(pelt_event(), FakeSeries(nights()))])[0]
+    p = inc["perf"]
+    assert (p["window_source"], p["quality"], p["approximate"]) == ("tested-runs", "tested", False)
+    assert p["window"] == ["2026-05-31", "2026-06-01"] and p["expanded"]["nights"] == ["2026-05-29", "2026-06-03"]
+    assert p["expanded"]["trilinos"] == {"from": "aaaaaaaaaaa", "to": "bbbbbbbbbbb", "changed": True}
+    assert p["detector"] == [{"event_id": f"{CASE}|Total Fill Time|2026-06-01|pelt", "direction": "slower",
+                              "change_percent": 5.0}]
+    text = perfregress.render_incident(inc)
+    assert "two runs that bracket the detector's boundary" in text and "window='expanded'" in text
+    assert "candidate that needs evidence" in text
+
+
+def test_tight_and_expanded_investigation_offline(store, repos):
+    inc = perfregress.group([perfregress.align(pelt_event(), FakeSeries(nights()))])[0]
+    tight = perfregress.investigate(inc, repos, store)
+    joined = " ".join(tight["summary"])
+    assert tight["window"]["kind"] == "tight" and not tight["window"]["approximate"]
+    assert "Detector candidates (each needs evidence" in joined and "slower +5.0%" in joined
+    assert "Investigation window (tight): nights 2026-05-31..2026-06-01" in joined and "window='expanded'" in joined
+    wide = perfregress.investigate(inc, repos, store, window="expanded")
+    assert wide["window"]["kind"] == "expanded" and wide["window"]["nights"] == ["2026-05-29", "2026-06-03"]
+    assert "Investigation window (expanded): nights 2026-05-29..2026-06-03" in " ".join(wide["summary"])
+    # a calendar-window incident has no expanded window: investigate says so and keeps its own window
+    cal = perfregress.group([perfregress.align(event(), FakeSeries(nights()))])[0]
+    ev = perfregress.investigate(cal, repos, store, window="expanded")
+    assert ev["window"]["kind"] == "calendar" and "no expanded window" in ev["window"]["note"]
+
+
+class StubRepo:
+    """Linear history c0..c9; rev() is the identity, log(a, b) the commits after a up to b, rev_before by date."""
+
+    def __init__(self, name):
+        self.name, self.order = name, [f"{name[0]}{k}" for k in range(10)]
+
+    def rev(self, x):
+        return x if x in self.order else None
+
+    def log(self, a, b):
+        i, j = self.order.index(a), self.order.index(b)
+        return [type("C", (), {"short": s})() for s in self.order[i + 1:j + 1]]
+
+    def rev_before(self, when):
+        return f"{self.name}@{when[:10]}"
+
+
+class StubRepos(dict):
+    def __missing__(self, name):
+        self[name] = StubRepo(name)
+        return self[name]
+
+
+def test_calendar_fallback_when_tested_commits_are_missing():
+    n = nights()
+    for d in n["blake.sandia.gov"].values():
+        for e in d.values():
+            e.pop("Albany git commit id", None)
+            e.pop("Trilinos git commit id", None)
+    inc = perfregress.group([perfregress.align(pelt_event(), FakeSeries(n))])[0]
+    assert inc["perf"]["quality"] == "missing" and inc["perf"]["fallback"] == {"start": "2026-05-27", "end": "2026-06-06"}
+    ranges, info = perfregress._window_ranges(inc, StubRepos(), "tight")
+    assert info["kind"] == "fallback" and info["approximate"] and info["nights"] == ["2026-05-27", "2026-06-06"]
+    assert ranges["albany"]["from"] == "albany@2026-05-27" and ranges["trilinos"]["to"] == "trilinos@2026-06-06"
+    assert "fallback" in perfregress.window_line(inc) and "APPROXIMATE" in perfregress.window_line(inc)
+
+
+def test_units_after_the_flagged_date_are_context_only():
+    inc = {"ranges": {"albany": {"from": "a3", "to": "a5"}, "trilinos": {"from": "t3", "to": "t5"}}}
+    expanded = {"albany": {"from": "a1", "to": "a8"}, "trilinos": {"from": "t3", "to": "t5"}}
+
+    def unit(shas, score):
+        return {"commits": [{"sha": s} for s in shas], "score": score, "title": "PR"}
+    code = {"albany": {"status": "changed", "units": [unit(["a7"], 9.0), unit(["a4"], 2.0), unit(["a2"], 1.0)]},
+            "trilinos": {"status": "unchanged"}}
+    perfregress._mark_positions(code, StubRepos(), inc, expanded)
+    units = code["albany"]["units"]
+    assert [u["window_position"] for u in units] == ["tight", "before", "after"]   # highest score, but after: last
+    assert units[2]["title"].startswith("[AFTER THE FLAGGED DATE: context")
+    assert units[1]["title"].startswith("[before the tight window]")
+
+
+def test_investigate_tool_takes_the_window(ds, store, repos, fake_llm, tmp_path):
+    from datetime import date as _d
+
+    from agent import Agent
+    from llm import ModelRouter
+
+    path = tmp_path / "ev.jsonl"
+    perfevents.write_jsonl([pelt_event()], path)
+    a = Agent(ds, _d(2026, 10, 7), ModelRouter("free", client=fake_llm([]), store=store), store, repos,
+              perf_events_path=path)
+    a.state["perf_series"] = FakeSeries(nights())
+    a.tools["perf_regressions"].fn(label="all")
+    pid = next(i["id"] for i in store.incidents("all") if i["id"].startswith("P"))
+    assert "Investigation window (tight)" in a.tools["investigate"].fn(incident_id=pid)
+    assert "Investigation window (expanded)" in a.tools["investigate"].fn(incident_id=pid, window="expanded")

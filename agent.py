@@ -125,11 +125,20 @@ linear solve: Belos, NOX, the preconditioner packages) -> final_answer.
 than the night-to-night noise in perf_series); a transient blip that returned to baseline is not a code change; \
 "faster" may be an intended optimization and is still worth reporting; check whether the end-to-end total time moved \
 or only one timer; if no code changed, look at the compiler, machine and ali-perf-tests inputs; several cases or \
-timers moving together on the same nights point to one common cause. The change point is uncertain by the detector \
-window, so every commit in the range is a candidate: rank them, and recommend a rerun or bisect for confirmation. \
-Use the "largest step" night: the commits that reached the machine exactly that night are the strongest candidates, \
-and a PR merged after it cannot have caused that step. Do not claim high confidence without reading the diff. \
-Events labelled "unreviewed" are automatic labels: say so. Reference values ("rebless") do not apply to timings.
+timers moving together on the same nights point to one common cause. Do not claim high confidence without reading \
+the diff. Events labelled "unreviewed" are automatic labels: say so. Reference values ("rebless") do not apply to timings.
+- Every detection is a candidate that needs evidence, never a confirmed regression or improvement. Always report the \
+detector's direction (slower/faster) and change_percent next to the change you measured.
+- Investigation window policy for detector candidates (PELT): (1) investigate(id) starts with the tight window, the \
+two runs that bracket the boundary (previous_observation_date .. estimated_change_date); investigate the Albany and \
+Trilinos commits between their tested commits separately. (2) Only if that evidence is inconclusive, call \
+investigate(id, window="expanded"): three runs before and after the boundary, never across another detected change; it \
+covers the boundary's uncertainty, it is not a statistical confidence interval. (3) PR units marked "AFTER THE FLAGGED \
+DATE" are context, not causes, unless the evidence shows the boundary itself is later. (4) A range marked APPROXIMATE \
+(commits inferred from other cases of the night, or a +-5-day calendar fallback when tested commits are missing) must \
+be called approximate in the answer.
+- Events with a calendar window (the labelled simulated input) instead have a "largest step" night: the commits that \
+reached the machine exactly that night are the strongest candidates, and a PR merged after it cannot have caused it.
 
 General:
 - Ground every claim in tool results. Do not guess ids, commits, PR numbers or values; look them up.

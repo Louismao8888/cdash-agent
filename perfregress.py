@@ -30,7 +30,8 @@ from perfevents import PerfEvent
 from perfseries import PROFILE_TIMERS, PerfSeries
 from regress import _range, range_key
 
-ALIGN_VERSION = 3
+ALIGN_VERSION = 4
+FALLBACK_DAYS = 5           # calendar fallback around the change date when the tested commits are unavailable
 STEP_NIGHTS = 5             # nights on each side compared when locating the step night
 BASELINE_DAYS = 15          # nights before the window start / after the window end used for the medians
 AGREE_MIN_PCT = 1.0         # a measured change smaller than this does not confirm the detector's event
@@ -71,7 +72,7 @@ def _run(site: str, series: PerfSeries, d: date, entry: dict, timer: str) -> dic
 def neighbours(ev: PerfEvent, events: list[PerfEvent]) -> tuple[str | None, str | None]:
     """End of the previous and start of the next *shift* window of the same case and timer: the baselines of an
     event must not reach into another level change of the same series (transients are blips and do not count)."""
-    same = [e for e in events if e.case == ev.case and e.timer == ev.timer and e.label == "shift"
+    same = [e for e in events if e.case == ev.case and e.timer == ev.timer and e.label in ("shift", "candidate")
             and e.event_id != ev.event_id]
     prev = max((e.window_end for e in same if e.date < ev.date), default=None)
     nxt = min((e.window_start for e in same if e.date > ev.date), default=None)
@@ -103,7 +104,12 @@ def align(ev: PerfEvent, series: PerfSeries, baseline_days: int = BASELINE_DAYS,
     if bounds[1] and date.fromisoformat(bounds[1]) > we:
         hi = min(hi, date.fromisoformat(bounds[1]))
     out["baseline_bounds"] = [lo.isoformat(), hi.isoformat()]
-    runs = series.runs(site, ev.case, lo, hi)
+    xs = date.fromisoformat(ev.expanded_start) if ev.expanded_start else None
+    xe = date.fromisoformat(ev.expanded_end) if ev.expanded_end else None
+    all_runs = series.runs(site, ev.case, min(lo, xs or lo), max(hi, xe or hi))
+    # Passed runs only: the detector's series (model/ and json2dataframe) skips failed runs, and a failed run's
+    # timers are not comparable. Failed nights are still reported below.
+    runs = [(d, e) for d, e in all_runs if e.get("passed") is True]
     key = next((k for _, e in runs if (k := series.timer_key(site, ev.timer, e))), None)
     if key is None:
         names = sorted({k for _, e in runs for k in e.get("timers", {})})
@@ -112,6 +118,7 @@ def align(ev: PerfEvent, series: PerfSeries, baseline_days: int = BASELINE_DAYS,
     out["timer_key"] = key
     pts = [(d, e, series.value(site, e, ev.timer)) for d, e in runs]
     pts = [p for p in pts if p[2] is not None]
+    base = [p for p in pts if lo <= p[0] <= hi]          # the medians use the bounded baseline nights only
     if ev.label == "transient":
         before = [p for p in pts if p[0] < day]
         after = [p for p in pts if day <= p[0] <= we]
@@ -120,8 +127,8 @@ def align(ev: PerfEvent, series: PerfSeries, baseline_days: int = BASELINE_DAYS,
         out["after_blip"] = {"n": len(rest), "median": _median([p[2] for p in rest[:baseline_days]])}
         after_vals = [fb[2]] if fb else []
     else:
-        before = [p for p in pts if p[0] <= ws]
-        after = [p for p in pts if p[0] >= we]
+        before = [p for p in base if p[0] <= ws]
+        after = [p for p in base if p[0] >= we]
         lg, fb = (before[-1] if before else None), (after[0] if after else None)
         after_vals = [p[2] for p in after]
     if lg is None or fb is None:
@@ -129,6 +136,17 @@ def align(ev: PerfEvent, series: PerfSeries, baseline_days: int = BASELINE_DAYS,
                            + f" the window {ws}..{we} (within {baseline_days} nights)")
         return out
     out["last_good"], out["first_bad"] = _run(site, series, lg[0], lg[1], ev.timer), _run(site, series, fb[0], fb[1], ev.timer)
+    out["range"] = _range_quality(ev, out["last_good"], out["first_bad"], day)
+    if ev.window_source == "tested-runs" and (lg[0], fb[0]) != (ws, we):
+        out["gaps"].append(f"the detector's window {ws}..{we} is not two passed runs in this data "
+                           f"(found {lg[0]}..{fb[0]}); the observation snapshots differ")
+    if xs and xe:
+        xl = [p for p in pts if p[0] <= xs]
+        xr = [p for p in pts if p[0] >= xe]
+        if xl and xr:
+            out["expanded"] = {"last_good": _run(site, series, xl[-1][0], xl[-1][1], ev.timer),
+                               "first_bad": _run(site, series, xr[0][0], xr[0][1], ev.timer),
+                               "start": xs.isoformat(), "end": xe.isoformat()}
     b_med, a_med = _median([p[2] for p in before]), _median(after_vals)
     out["before"] = {"n": len(before), "median": b_med, "from": before[0][0].isoformat(), "to": before[-1][0].isoformat()}
     out["after"] = {"n": len(after_vals), "median": a_med,
@@ -141,13 +159,14 @@ def align(ev: PerfEvent, series: PerfSeries, baseline_days: int = BASELINE_DAYS,
     out["window_runs"] = inside
     out["commit_changes"] = [r["day"] for prev, r in zip(inside, inside[1:])
                              if (prev["albany"], prev["trilinos"]) != (r["albany"], r["trilinos"])]
-    out["failed_nights"] = [r["day"] for r in inside if r["passed"] is False]
-    if ev.label != "transient":
-        out["step"] = _step(site, series, pts, lg[0], fb[0], ev)
+    out["failed_nights"] = [d.isoformat() for d, e in all_runs if lg[0] <= d <= fb[0] and e.get("passed") is not True]
+    if ev.label != "transient" and ev.window_source != "tested-runs":
+        # Only a calendar window needs the step night: a detector boundary already is the step.
+        out["step"] = _step(site, series, base, lg[0], fb[0], ev)
     # The case's other timers over the same before/after nights.
     prof = []
-    b_entries = [e for d, e, _ in pts if d <= (ws if ev.label != "transient" else day - timedelta(days=1))]
-    a_entries = [fb[1]] if ev.label == "transient" else [e for d, e, _ in pts if d >= we]
+    b_entries = [e for d, e, _ in base if d <= (ws if ev.label != "transient" else day - timedelta(days=1))]
+    a_entries = [fb[1]] if ev.label == "transient" else [e for d, e, _ in base if d >= we]
     for name in PROFILE_TIMERS:
         bv = [v for e in b_entries if (v := series.value(site, e, name)) is not None]
         av = [v for e in a_entries if (v := series.value(site, e, name)) is not None]
@@ -155,6 +174,29 @@ def align(ev: PerfEvent, series: PerfSeries, baseline_days: int = BASELINE_DAYS,
             prof.append({"timer": name, "before": _median(bv), "after": _median(av), "pct": _pct(_median(bv), _median(av))})
     out["profile"] = prof
     out["ok"] = True
+    return out
+
+
+def _range_quality(ev: PerfEvent, lg: dict, fb: dict, day: date) -> dict:
+    """How trustworthy the commit range is (the team's window policy):
+       tested     both runs logged their Albany and Trilinos commits (a detector window of two tested runs)
+       inferred   a run logs no commits (MALI): the same night's other cases are used; approximate
+       missing    no commits for a run: fall back to +-FALLBACK_DAYS calendar days around the change date and resolve
+                  the range from git history by date (investigate does that); approximate
+       calendar   the event itself only has a calendar window (label_master input); approximate"""
+    have = all(r.get("albany") and r.get("trilinos") for r in (lg, fb))
+    inferred = any("inferred" in (r.get("commit_source") or "") for r in (lg, fb))
+    out = {"window": ev.window_source}
+    if not have:
+        out.update(quality="missing", approximate=True,
+                   fallback={"start": (day - timedelta(days=FALLBACK_DAYS)).isoformat(),
+                             "end": (day + timedelta(days=FALLBACK_DAYS)).isoformat()})
+    elif ev.window_source != "tested-runs":
+        out.update(quality="calendar", approximate=True)
+    elif inferred:
+        out.update(quality="inferred", approximate=True)
+    else:
+        out.update(quality="tested", approximate=False)
     return out
 
 
@@ -242,10 +284,39 @@ def group(aligned: list[dict]) -> list[dict]:
             "site": site, "build": first["build"], "kind": kind, "ranges": ranges, "code_changed": code,
             "n_tests": len(items), "title": title, "transitions": transitions,
             "perf": {"cases": cases, "timers": timers, "window": [lg["day"], fb["day"]],
-                     "unreviewed": sum(1 for a in items if not a["event"]["review"].get("reviewed"))},
+                     "unreviewed": sum(1 for a in items if not a["event"]["review"].get("reviewed")),
+                     **_windows(items)},
         })
     incidents.sort(key=lambda i: (i["day"], i["id"]))
     return incidents
+
+
+QUALITY_ORDER = ["tested", "inferred", "calendar", "missing"]   # worst one of an incident's events wins
+
+
+def _windows(items: list[dict]) -> dict:
+    """The investigation windows of an incident (the team's policy), from its aligned events:
+       window_source  tested-runs when every event comes from a detector boundary, else calendar
+       quality        worst range quality of the events; approximate unless all are tested
+       expanded       commit range from the earliest expanded last-good run to the latest expanded first run
+                      (three runs either side of each boundary, never across another detected change)
+       fallback       +-FALLBACK_DAYS calendar days around the change dates, when tested commits are missing"""
+    qs = [a.get("range") or {"quality": "calendar", "approximate": True} for a in items]
+    out: dict = {"window_source": "tested-runs" if all(q.get("window") == "tested-runs" for q in qs) else "calendar",
+                 "quality": max((q["quality"] for q in qs), key=QUALITY_ORDER.index),
+                 "approximate": any(q.get("approximate") for q in qs)}
+    xs = [a["expanded"] for a in items if a.get("expanded")]
+    if xs:
+        xl = min((x["last_good"] for x in xs), key=lambda r: r["day"])
+        xr = max((x["first_bad"] for x in xs), key=lambda r: r["day"])
+        out["expanded"] = {"albany": _range(xl["albany"], xr["albany"]), "trilinos": _range(xl["trilinos"], xr["trilinos"]),
+                           "nights": [xl["day"], xr["day"]]}
+    fbs = [q["fallback"] for q in qs if q.get("fallback")]
+    if fbs:
+        out["fallback"] = {"start": min(f["start"] for f in fbs), "end": max(f["end"] for f in fbs)}
+    out["detector"] = [{"event_id": a["event_id"], "direction": a["event"]["direction"],
+                        "change_percent": a["event"]["stats"].get("pct")} for a in items]
+    return out
 
 
 # ---- rendering --------------------------------------------------------------------------------------------------
@@ -269,8 +340,12 @@ def render_event(a: dict) -> str:
     if not a.get("ok"):
         return head + "\n  NOT ALIGNED: " + "; ".join(a["gaps"])
     lg, fb, b, af = a["last_good"], a["first_bad"], a["before"], a["after"]
-    lines = [head,
-             f"  {a['site']} timer {a['timer_key']!r}; window {e['window']['start']}..{e['window']['end']}",
+    rq = a.get("range") or {}
+    win = (f"window {e['window']['start']}..{e['window']['end']} ({'two tested runs' if rq.get('window') == 'tested-runs' else 'calendar'}"
+           f"; commit range {rq.get('quality', '?')}{', APPROXIMATE' if rq.get('approximate') else ''})")
+    if a.get("expanded"):
+        win += f"; expanded {a['expanded']['start']}..{a['expanded']['end']} if inconclusive"
+    lines = [head, f"  {a['site']} timer {a['timer_key']!r}; {win}",
              f"  before: median {_f(b['median'])} s over {b['n']} nights ({b['from']}..{b['to']}); "
              f"after: median {_f(af['median'])} s over {af['n']} nights ({af['from']}..{af['to']}); "
              f"measured {_p(a['pct'])} -> {'agrees with' if a['agrees'] else 'does NOT confirm'} the detector",
@@ -300,13 +375,29 @@ def render_event(a: dict) -> str:
     return "\n".join(lines)
 
 
+def window_line(inc: dict) -> str:
+    p = inc["perf"]
+    w = p["window"]
+    q = f"commit range {p.get('quality', '?')}{', APPROXIMATE' if p.get('approximate') else ''}"
+    if p.get("window_source") == "tested-runs":
+        out = (f"investigation window: nights {w[0]} .. {w[1]}, the two runs that bracket the detector's boundary ({q})")
+        if p.get("expanded"):
+            x = p["expanded"]["nights"]
+            out += f"; if inconclusive: investigate(id, window='expanded') covers {x[0]} .. {x[1]}"
+    else:
+        out = f"range nights {w[0]} .. {w[1]} (calendar window around the event date; {q}; every commit in it is a candidate)"
+    if p.get("fallback"):
+        out += (f"; tested commits missing: fallback {p['fallback']['start']} .. {p['fallback']['end']} from git history "
+                "(APPROXIMATE)")
+    return out
+
+
 def render_incident(inc: dict, max_events: int = 12) -> str:
     r = inc["ranges"]
     lines = [f"Incident {inc['id']} [{inc.get('status', 'open')}]: {inc['title']}",
              f"  albany   {_s(r['albany']['from'])} -> {_s(r['albany']['to'])}   "
              f"trilinos {_s(r['trilinos']['from'])} -> {_s(r['trilinos']['to'])}",
-             f"  range nights {inc['perf']['window'][0]} .. {inc['perf']['window'][1]} (detector window +- CI days; "
-             "every commit in it is a candidate)"]
+             "  " + window_line(inc)]
     if inc.get("conclusion"):
         lines.append(f"  conclusion so far: {inc['conclusion']}")
     if inc["perf"].get("unreviewed"):
@@ -315,8 +406,8 @@ def render_incident(inc: dict, max_events: int = 12) -> str:
         lines.append(render_event(t["perf"]))
     if len(inc["transitions"]) > max_events:
         lines.append(f"... {len(inc['transitions']) - max_events} more events")
-    lines.append("Use investigate(id) for the commits and PRs of the range, perf_series(...) for the night-by-night "
-                 "values.")
+    lines.append("Every detection is a candidate that needs evidence, not a confirmed regression or improvement. Use "
+                 "investigate(id) for the commits and PRs of the window, perf_series(...) for the night-by-night values.")
     return "\n".join(lines)
 
 
@@ -357,12 +448,77 @@ def _suspects(inc: dict) -> tuple[set[str] | None, list[str]]:
     return (dirs or None), names
 
 
-def investigate(inc: dict, repos, store=None, use_api: bool = True, refresh: bool = False) -> dict:
-    ranges = inc["ranges"]
+def _window_ranges(inc: dict, repos, window: str) -> tuple[dict, dict]:
+    """(albany/trilinos ranges, window description) for investigate(window=...). Without the tested commits of a run
+    the range falls back to the branch heads at the start and end of the +-FALLBACK_DAYS calendar window."""
+    p = inc["perf"]
+    if window == "expanded" and p.get("expanded"):
+        ranges = {k: p["expanded"][k] for k in ("albany", "trilinos")}
+        info = {"kind": "expanded", "nights": p["expanded"]["nights"], "approximate": bool(p.get("approximate"))}
+    else:
+        ranges = {k: inc["ranges"][k] for k in ("albany", "trilinos")}
+        info = {"kind": "tight" if p.get("window_source") == "tested-runs" else "calendar", "nights": p["window"],
+                "approximate": bool(p.get("approximate"))}
+        if window == "expanded":
+            info["note"] = "this incident has no expanded window (calendar-window events); used its own window"
+    if not all(r.get("from") and r.get("to") for r in ranges.values()):
+        f = p.get("fallback") or {"start": (date.fromisoformat(inc["day"]) - timedelta(days=FALLBACK_DAYS)).isoformat(),
+                                  "end": (date.fromisoformat(inc["day"]) + timedelta(days=FALLBACK_DAYS)).isoformat()}
+        resolved = {}
+        for name in ("albany", "trilinos"):
+            try:
+                a, b = repos[name].rev_before(f"{f['start']}T00:00:00"), repos[name].rev_before(f"{f['end']}T23:59:59")
+            except Exception:        # repository unavailable: _range_evidence reports the missing ids
+                a = b = None
+            resolved[name] = _range(a, b)
+        ranges = resolved
+        info = {"kind": "fallback", "nights": [f["start"], f["end"]], "approximate": True,
+                "note": f"tested commits unavailable: branch heads at {f['start']} and {f['end']} (calendar fallback)"}
+    return ranges, info
+
+
+def _mark_positions(code: dict, repos, inc: dict, ranges: dict) -> None:
+    """In an expanded window, label each PR unit by where its commits are relative to the tight window: before it,
+    in it, or after the flagged change date (context only, not automatically a cause). Units after the date rank last."""
+    tight = inc["ranges"]
+    for name in ("albany", "trilinos"):
+        c = code.get(name) or {}
+        t, x = tight.get(name) or {}, ranges.get(name) or {}
+        if c.get("status") != "changed" or not (t.get("from") and t.get("to") and x.get("from") and x.get("to")):
+            continue
+        repo = repos[name]
+        try:
+            rv = {k: repo.rev(v) for k, v in (("tf", t["from"]), ("tt", t["to"]), ("xf", x["from"]), ("xt", x["to"]))}
+            if None in rv.values():
+                continue
+            inside = {cm.short for cm in repo.log(rv["tf"], rv["tt"])} if rv["tf"] != rv["tt"] else set()
+            after = {cm.short for cm in repo.log(rv["tt"], rv["xt"])} if rv["tt"] != rv["xt"] else set()
+        except Exception:
+            continue
+        for u in c.get("units", []):
+            if not u.get("title") and u.get("commits"):     # only the top units get PR details (titles)
+                u["title"] = u["commits"][0].get("subject", "")
+            shas = {cm["sha"] for cm in u.get("commits", [])}
+            if shas and shas <= after:
+                u["window_position"] = "after"
+                u["title"] = "[AFTER THE FLAGGED DATE: context, not automatically a cause] " + u.get("title", "")
+            elif shas & inside:
+                u["window_position"] = "tight"
+            else:
+                u["window_position"] = "before"
+                u["title"] = "[before the tight window] " + u.get("title", "")
+        c["units"].sort(key=lambda u: (u.get("window_position") == "after", -u.get("score", 0)))
+
+
+def investigate(inc: dict, repos, store=None, use_api: bool = True, refresh: bool = False,
+                window: str = "tight") -> dict:
+    """Code evidence for a perf incident in one of its investigation windows: "tight" (default; the two tested runs
+    around the detector boundary) or "expanded" (when the tight window is inconclusive). Missing tested commits fall
+    back to the +-5-day calendar window, marked approximate."""
+    ranges, winfo = _window_ranges(inc, repos, window)
     area = _area(inc)
     enabled, suspect_names = _suspects(inc)
-    rk = (f"perf|v{inv.INVESTIGATE_VERSION}.{ALIGN_VERSION}.s2|" + range_key({k: v for k, v in ranges.items()
-                                                                          if k != "ali-perf-tests"})
+    rk = (f"perf|v{inv.INVESTIGATE_VERSION}.{ALIGN_VERSION}.s3|" + range_key(ranges)
           + f"|area:{','.join(area)}|pk:{','.join(sorted(enabled or []))}")
     code = store.get_investigation(rk) if (store and not refresh) else None
     if not code:
@@ -374,9 +530,14 @@ def investigate(inc: dict, repos, store=None, use_api: bool = True, refresh: boo
         complete = use_api and not repos.offline and bool(repos.api.token)
         if store and complete and all(code[k].get("status") in ("changed", "unchanged") for k in ("albany", "trilinos")):
             store.put_investigation(rk, code)
+    if winfo["kind"] == "expanded":
+        _mark_positions(code, repos, inc, ranges)
+    pt_inc = {**inc, "ranges": {**inc["ranges"], "ali-perf-tests": {"from_time": f"{winfo['nights'][0]}T00:00:00",
+                                                                     "to_time": f"{winfo['nights'][1]}T23:59:59"}}}
     ev = {"incident": inc["id"], "title": inc["title"], "kind": inc["kind"], "site": inc["site"], "build": inc["build"],
           "n_tests": inc["n_tests"], "code_changed": inc["code_changed"], "code": code,
-          "perf_tests": inv._perf_tests_window(repos, inc, set()), "definitions": [], "build_errors": {}, "config": [],
+          "perf_tests": inv._perf_tests_window(repos, pt_inc, set()), "definitions": [], "build_errors": {}, "config": [],
+          "window": {**winfo, "ranges": ranges},
           "perf": {"events": [t["perf"] for t in inc["transitions"]], "area": area, "suspect_packages": suspect_names,
                    "trilinos_dirs": sorted(enabled or [])}}
     ev["summary"] = summarize(inc, ev)
@@ -390,6 +551,11 @@ def summarize(inc: dict, ev: dict) -> list[str]:
     pcts = [a["pct"] for a in items if a.get("pct") is not None]
     w = inc["perf"]["window"]
     kind = inc["kind"]
+    det = inc["perf"].get("detector") or []
+    if any(a["event"]["label"] == "candidate" for a in items):
+        out.append("Detector candidates (each needs evidence; not a confirmed regression or improvement): " + "; ".join(
+            f"{d['event_id'].rsplit('|', 2)[0].replace('|', ' :: ')} {d['direction']} {_p(d['change_percent'])}"
+            for d in det[:6]) + ".")
     out.append(f"{len(items)} {kind.replace('perf_', '')} event(s) on {inc['site']} in {len(inc['perf']['cases'])} "
                f"case(s), timers {', '.join(inc['perf']['timers'])}; measured change (median after vs before, nightly "
                f"ctest json) {_p(statistics.median(pcts)) if pcts else '-'}"
@@ -432,9 +598,31 @@ def summarize(inc: dict, ev: dict) -> list[str]:
                 parts.append(f"{name} {c.get('n_first_parent', '?')} first-parent commits")
             elif c.get("status") != "unchanged":
                 parts.append(f"{name}: {c.get('status')}")
-        out.append(f"Commit range over nights {w[0]}..{w[1]}: " + (", ".join(parts) or "unchanged")
-                   + ". The detector's change point is uncertain by the window, so every commit in the range is a "
-                     "candidate; suspects are ranked, not proven.")
+        win = ev.get("window") or {"kind": "calendar", "nights": w}
+        rng = ", ".join(parts) or "unchanged"
+        n0, n1 = win["nights"]
+        if win["kind"] == "tight":
+            msg = (f"Investigation window (tight): nights {n0}..{n1}, the two runs that bracket the detector's boundary; "
+                   f"{rng}. A one-step change at the boundary can only come from these commits")
+            x = inc["perf"].get("expanded")
+            if x:
+                msg += (f". If this evidence is inconclusive, investigate(id, window='expanded') covers nights "
+                        f"{x['nights'][0]}..{x['nights'][1]} (up to 3 runs either side, not across another detected change)")
+        elif win["kind"] == "expanded":
+            n_after = sum(1 for name in ("albany", "trilinos") for u in ev["code"][name].get("units", [])
+                          if u.get("window_position") == "after")
+            msg = (f"Investigation window (expanded): nights {n0}..{n1}; {rng}. It covers PELT's boundary uncertainty "
+                   f"(not a confidence interval). {n_after} PR unit(s) arrived after the flagged date: context, not "
+                   "automatically causes")
+        elif win["kind"] == "fallback":
+            msg = (f"Investigation window (fallback, APPROXIMATE): tested commits are unavailable, so the range is the "
+                   f"branch history from {n0} to {n1} (+-{FALLBACK_DAYS} days around the change date); {rng}")
+        else:
+            msg = (f"Commit range over nights {n0}..{n1}: {rng}. The change point is uncertain by the calendar window, so "
+                   "every commit in the range is a candidate; suspects are ranked, not proven")
+        if win.get("approximate") and win["kind"] != "fallback":
+            msg += f" (commit range {inc['perf'].get('quality')}: APPROXIMATE)"
+        out.append(msg + ".")
     steps = [(a["event_id"], a["step"]) for a in items if a.get("step")]
     for eid, st in steps[:3]:
         if st["commits_changed"]:

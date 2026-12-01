@@ -155,7 +155,8 @@ def make_triage_tools(state: dict) -> list[Tool]:
         return regress.render_transition(t) + f"\n  incident: {t.get('incident_id')}"
 
     @tool(level="fetch")
-    def investigate(incident_id: str, refresh: bool = False, judge: bool = False) -> str:
+    def investigate(incident_id: str, refresh: bool = False, judge: bool = False,
+                    window: Literal["tight", "expanded"] = "tight") -> str:
         """Explain an incident from the code side: commits and PRs between the last passing and the first failing
         run in Albany, Trilinos and (perf tests) ali-perf-tests; changed files; per-PR signals (edits regression
         Test Values, touches the tests' code area, Trilinos package enabled in Albany, CI-only); the failing
@@ -166,13 +167,15 @@ def make_triage_tools(state: dict) -> list[Tool]:
             incident_id: Incident id, e.g. "I261007-151b58".
             refresh: Recompute instead of using the cached result (default false).
             judge: Also ask the cheap sub-call model to rate the top PRs (one stateless call each; default false).
+            window: Perf incidents (P...) only: "tight" (default) = the two tested runs that bracket the detector's
+                boundary; "expanded" = three runs either side, only when the tight window's evidence is inconclusive.
         """
         inc = incident(incident_id)
         if inc is None:
             return f"No incident {incident_id}. Use new_failures(day) or perf_regressions() first."
         perf = inc["kind"].startswith("perf_")
         if perf:
-            ev = perfregress.investigate(inc, state["repos"], store, refresh=refresh)
+            ev = perfregress.investigate(inc, state["repos"], store, refresh=refresh, window=window)
         else:
             ev = inv.investigate(inc, ds, state["repos"], store, refresh=refresh)
         for name in ("albany", "trilinos"):

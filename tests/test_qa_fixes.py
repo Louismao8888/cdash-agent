@@ -167,7 +167,7 @@ def test_code_mode_answers_non_code_question(ds, store, repos, fake_llm):
 
 
 def _stub_investigate(agent):
-    def fn(incident_id, refresh=False, judge=False):
+    def fn(incident_id, refresh=False, judge=False, window="tight"):
         agent.state["code_ranges_found"] = True
         return f"investigated {incident_id}: albany range has 3 commits"
     agent.tools["investigate"] = replace(agent.tools["investigate"], fn=fn)
