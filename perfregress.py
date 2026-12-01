@@ -87,6 +87,7 @@ def align(ev: PerfEvent, series: PerfSeries, baseline_days: int = BASELINE_DAYS,
     day = date.fromisoformat(ev.date)
     ws, we = date.fromisoformat(ev.window_start), date.fromisoformat(ev.window_end)
     out: dict = {"event_id": ev.event_id, "event": ev.to_json(), "version": ALIGN_VERSION, "ok": False, "gaps": []}
+    series.refresh_if_behind(max(we, date.fromisoformat(ev.expanded_end)) if ev.expanded_end else we)
     sites = [ev.site] if ev.site else series.sites_with(ev.case, ws, we)
     if not sites:
         out["gaps"].append(f"case {ev.case} is in no machine's ali-perf-data timer files between {ws} and {we}")
@@ -132,8 +133,13 @@ def align(ev: PerfEvent, series: PerfSeries, baseline_days: int = BASELINE_DAYS,
         lg, fb = (before[-1] if before else None), (after[0] if after else None)
         after_vals = [p[2] for p in after]
     if lg is None or fb is None:
-        out["gaps"].append(f"no {ev.case} run on {site} " + ("before" if lg is None else "after")
-                           + f" the window {ws}..{we} (within {baseline_days} nights)")
+        latest = series.latest_night(site)
+        if fb is None and latest is not None and latest < we.isoformat():
+            out["gaps"].append(f"the local ali-perf-data timer files of {site} end at {latest}, before the window end "
+                               f"{we}: the data is not there yet ({'offline' if series.repo is None or series.repo.offline else 'fetched, still not published'})")
+        else:
+            out["gaps"].append(f"no {ev.case} run on {site} " + ("before" if lg is None else "after")
+                               + f" the window {ws}..{we} (within {baseline_days} nights)")
         return out
     out["last_good"], out["first_bad"] = _run(site, series, lg[0], lg[1], ev.timer), _run(site, series, fb[0], fb[1], ev.timer)
     out["range"] = _range_quality(ev, out["last_good"], out["first_bad"], day)

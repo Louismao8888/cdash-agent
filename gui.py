@@ -296,9 +296,9 @@ class Page:
         await self.run_tool_card(("card_incident", {"id": incident_id}), "report", "get_incident",
                                  incident_id=incident_id, max_tests=30)
 
-    async def investigate(self, incident_id: str) -> None:
-        await self.run_tool_card(("card_investigate", {"id": incident_id}), "travel_explore", "investigate",
-                                 incident_id=incident_id)
+    async def investigate(self, incident_id: str, window: str = "tight") -> None:
+        title = ("card_investigate_expanded" if window == "expanded" else "card_investigate", {"id": incident_id})
+        await self.run_tool_card(title, "travel_explore", "investigate", incident_id=incident_id, window=window)
 
     def resolve(self, incident_id: str, text: str = "") -> None:
         ui.notify(self.agent.resolve(incident_id, text), type="positive")

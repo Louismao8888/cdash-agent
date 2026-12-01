@@ -47,6 +47,7 @@ OLD_TIMERS = {
 PROFILE_TIMERS = ["MALI Total Time", "Albany Total Time", "Albany Setup Time", "Total Fill Time", "Residual Fill",
                   "Jacobian Fill", "NOX Total Preconditioner Construction", "NOX Total Linear Solve"]
 _CTEST_RE = re.compile(r"ctest-(\d{8})\.json$")
+REFRESH_S = 600     # at most one ali-perf-data fetch per 10 minutes when events are newer than the local data
 
 
 def _norm(s: str) -> str:
@@ -81,6 +82,28 @@ class PerfSeries:
                     files[f"{s[:4]}-{s[4:6]}-{s[6:]}"] = meta.split()[2]
             self._trees[d] = files
         return self._trees[d]
+
+    def latest_night(self, site: str | None = None) -> str | None:
+        """Newest night with a timer file (for one machine, or any machine)."""
+        sites = [site] if site else list(SITE_DIRS)
+        return max((max(t) for s in sites if (t := self.tree(s))), default=None)
+
+    def refresh_if_behind(self, d: date) -> bool:
+        """Fetch ali-perf-data when no machine has timer files up to night `d` yet (throttled by the repository to one
+        fetch per REFRESH_S). Returns True when it fetched and the file lists were re-read."""
+        if self.repo is None or self.repo.offline:
+            return False
+        latest = self.latest_night()
+        if latest is not None and latest >= d.isoformat():
+            return False
+        try:
+            fetched = self.repo.fetch(max_age_s=REFRESH_S)
+        except GitError as exc:
+            self.log(f"[perf] could not refresh ali-perf-data: {exc}")
+            return False
+        if fetched:
+            self._trees.clear()
+        return fetched
 
     def _missing(self, oids: list[str]) -> list[str]:
         if not oids:

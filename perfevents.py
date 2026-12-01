@@ -51,7 +51,8 @@ CI_DAYS = 5
 LABELS = ("shift", "transient", "candidate")    # candidate: an unclassified detector boundary (PELT)
 EXPAND_OBS = 3                                    # runs a true boundary may be from PELT's (expanded window)
 DIRECTIONS = ("slower", "faster")
-DEFAULT_DIR = Path(__file__).parent / "perf_events"
+DEFAULT_DIR = Path(__file__).parent / "perf_events"            # simulated input (labelled CSV), committed
+DETECTOR_OUTPUT = Path(__file__).parent / "data/perf/pelt-latest.jsonl"   # perfdetect.py output, not committed
 
 
 @dataclass
@@ -122,11 +123,35 @@ class PerfEvent:
 
 # ---- reading and writing -------------------------------------------------------------------------------------
 
+def default_paths() -> list[Path]:
+    """The detector's latest output when perfdetect.py has produced it, else the simulated input in perf_events/.
+    Never both: the two describe the same changes with different windows and would double every incident."""
+    if DETECTOR_OUTPUT.exists():
+        return [DETECTOR_OUTPUT]
+    return sorted(DEFAULT_DIR.glob("*.jsonl"))
+
+
+def describe_source(paths: list[Path] | Path | None = None) -> str:
+    """One line for the model and the user: which event input is in use."""
+    ps = default_paths() if paths is None else (sorted(paths.glob("*.jsonl")) if isinstance(paths, Path) and paths.is_dir()
+                                               else [paths] if isinstance(paths, Path) else list(paths))
+    if ps == [DETECTOR_OUTPUT]:
+        prov = DETECTOR_OUTPUT.with_suffix(".json")
+        meta = json.loads(prov.read_text()) if prov.exists() else {}
+        return (f"Event source: PELT detector output {DETECTOR_OUTPUT.parent.name}/{DETECTOR_OUTPUT.name} (analysis as of "
+                f"{(meta.get('analysis_as_of') or '?')[:10]}, ali-perf-data {(meta.get('ali_perf_data_revision') or '?')[:9]}, "
+                f"generated {meta.get('generated_at', '?')}).")
+    names = ", ".join(p.name for p in ps) or "none"
+    sim = " (simulated detector input from the labelled CSV; run perfdetect.py for real PELT candidates)" \
+        if all(p.parent == DEFAULT_DIR for p in ps) and ps else ""
+    return f"Event source: {names}{sim}."
+
+
 def load(paths: list[Path] | Path | None = None) -> tuple[list[PerfEvent], list[str]]:
-    """Events from JSONL files (default: every *.jsonl in perf_events/), deduplicated by event_id (the last
-    one wins). Returns (events, problems); a bad line is reported, never silently dropped."""
+    """Events from JSONL files (default: default_paths()), deduplicated by event_id (the last one wins). Returns
+    (events, problems); a bad line is reported, never silently dropped."""
     if paths is None:
-        paths = sorted(DEFAULT_DIR.glob("*.jsonl"))
+        paths = default_paths()
     elif isinstance(paths, Path):
         paths = sorted(paths.glob("*.jsonl")) if paths.is_dir() else [paths]
     events: dict[str, PerfEvent] = {}

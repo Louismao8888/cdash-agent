@@ -85,6 +85,12 @@ STRINGS: dict[str, tuple[str, str]] = {
     # cards
     "card_new_failures": ("New failures on {day}", "{day} 的新失败"),
     "card_incident": ("Incident {id}", "Incident {id}"),
+    "card_investigate_expanded": ("Investigation of {id} (expanded window)", "调查 {id}（扩展窗口）"),
+    "pos_after": ("after the flagged date: context, not automatically a cause", "在变化日期之后：仅作背景，不自动算原因"),
+    "pos_before": ("before the tight window", "在默认窗口之前"),
+    "btn_expanded": ("Expanded window", "扩展窗口"),
+    "tip_expanded": ("If the tight window is inconclusive: commits of nights {s} .. {e} (3 runs either side, not across "
+                     "another detected change)", "默认窗口证据不足时用：{s} .. {e} 的 commit（边界前后各 3 次运行，不跨过其他变化点）"),
     "card_investigate": ("Investigation of {id}", "调查 {id}"),
     "st_open": ("open", "待处理"),
     "st_needs-human": ("needs human", "需人工确认"),

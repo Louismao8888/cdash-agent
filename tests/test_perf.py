@@ -100,7 +100,7 @@ def test_bad_event_lines_are_reported(tmp_path):
 
 
 def test_converted_label_master_is_valid():
-    evs, problems = perfevents.load()
+    evs, problems = perfevents.load(perfevents.DEFAULT_DIR)
     assert problems == [] and len(evs) >= 100
     assert {e.label for e in evs} == {"shift", "transient"}
 
@@ -451,3 +451,98 @@ def test_investigate_tool_takes_the_window(ds, store, repos, fake_llm, tmp_path)
     pid = next(i["id"] for i in store.incidents("all") if i["id"].startswith("P"))
     assert "Investigation window (tight)" in a.tools["investigate"].fn(incident_id=pid)
     assert "Investigation window (expanded)" in a.tools["investigate"].fn(incident_id=pid, window="expanded")
+
+
+# ---- step 4: runner (perfdetect.py) and default input -----------------------------------------------------------
+
+def test_runner_produces_agent_events_and_provenance(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import perfdetect
+
+    (tmp_path / "fixture").mkdir()
+    ev, obs, plan, days = _pelt_files(tmp_path / "fixture", boundaries=(30,))
+    calls = []
+
+    def fake_run(python, module, args, log):          # stands in for model/'s two programs
+        calls.append(module)
+        out = Path(args[args.index("--output") + 1])
+        if module == "performance_model.sandia_data":
+            out.write_text(obs.read_text())
+            Path(str(out) + ".source.json").write_text(json.dumps({"revision": "e55b5c791b7f", "observations": 60,
+                                                                   "series": 1}))
+        else:
+            out.write_text(ev.read_text())
+
+    monkeypatch.setattr(perfdetect, "_run", fake_run)
+    monkeypatch.setattr(perfdetect, "MODEL", tmp_path / "model")
+    (tmp_path / "model/config").mkdir(parents=True)
+    (tmp_path / "model/data").mkdir()
+    (tmp_path / "model/config/pelt.json").write_text('{"model": "l1", "c": 1.0, "min_size": 7, "sigma_floor": 0.001}')
+    (tmp_path / "model/data/series_selection.csv").write_text(plan.read_text())
+    py = tmp_path / "python"
+    py.write_text("")
+    out_dir = tmp_path / "data/perf"
+    monkeypatch.setattr(perfevents, "DETECTOR_OUTPUT", out_dir / "pelt-latest.jsonl")
+    prov = perfdetect.run(py, out_dir=out_dir, log=lambda *_: None)
+    assert calls == ["performance_model.sandia_data", "performance_model.cli"]
+    assert prov["candidates"] == 1 and prov["ali_perf_data_revision"] == "e55b5c791b7f"
+    events, problems = perfevents.load()                  # the default input is now the detector output
+    assert problems == [] and events[0].label == "candidate" and events[0].timer_group == "solve"
+    assert perfevents.default_paths() == [out_dir / "pelt-latest.jsonl"]
+    assert "PELT detector output" in perfevents.describe_source() and "e55b5c791" in perfevents.describe_source()
+    assert not list(out_dir.glob("sandia-*")) and not list(out_dir.glob("*.tmp"))   # temp cache and file cleaned up
+
+
+def test_runner_needs_the_model_environment(tmp_path):
+    import perfdetect
+
+    with pytest.raises(perfdetect.DetectorError, match="pip install -e ./model"):
+        perfdetect.run(tmp_path / "missing/python", out_dir=tmp_path / "out", log=lambda *_: None)
+
+
+def test_default_input_falls_back_to_the_simulated_events(tmp_path, monkeypatch):
+    monkeypatch.setattr(perfevents, "DETECTOR_OUTPUT", tmp_path / "absent.jsonl")
+    assert perfevents.default_paths() == sorted(perfevents.DEFAULT_DIR.glob("*.jsonl"))
+    assert "simulated detector input" in perfevents.describe_source()
+
+
+def test_default_filter_includes_candidates_not_transients(ds, store, repos, fake_llm, tmp_path):
+    from datetime import date as _d
+
+    from agent import Agent
+    from llm import ModelRouter
+
+    path = tmp_path / "ev.jsonl"
+    perfevents.write_jsonl([pelt_event(), event(day="2026-06-20", label="transient")], path)
+    a = Agent(ds, _d(2026, 10, 7), ModelRouter("free", client=fake_llm([]), store=store), store, repos,
+              perf_events_path=path)
+    a.state["perf_series"] = FakeSeries(nights())
+    out = a.tools["perf_regressions"].fn()
+    assert "1 detector event(s) -> 1 perf incident" in out and "Event source: ev.jsonl" in out
+    assert "transient" in a.tools["perf_regressions"].fn(label="transient")
+
+
+def test_events_newer_than_the_local_data_trigger_a_refresh():
+    class Repo:
+        offline, fetches = False, 0
+
+        def fetch(self, max_age_s):
+            Repo.fetches += 1
+            return True
+
+    old = nights(end=date(2026, 6, 2))                 # local data stops right after the change
+    s = FakeSeries(old)
+    s.repo = Repo()
+    newer = nights()
+
+    def fetch(max_age_s):                              # the fetch brings the later nights
+        Repo.fetches += 1
+        s.nights = newer
+        return True
+    s.repo.fetch = fetch
+    a = perfregress.align(pelt_event(old="2026-06-01", new="2026-06-05", xs="2026-05-30", xe="2026-06-08"), s)
+    assert Repo.fetches == 1 and a["ok"]
+    s2 = FakeSeries(nights(end=date(2026, 6, 2)))     # offline: nothing to fetch, a clear gap instead
+    gap = perfregress.align(pelt_event(old="2026-06-01", new="2026-06-05", xs="2026-05-30", xe="2026-06-08"), s2)
+    assert not gap["ok"] and "end at 2026-06-02" in gap["gaps"][0] and "offline" in gap["gaps"][0]

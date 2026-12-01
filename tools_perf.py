@@ -30,14 +30,18 @@ def load_events(state: dict) -> tuple[list[perfevents.PerfEvent], list[str]]:
     return state["perf_events"]
 
 
+CHANGES = ("shift", "candidate")   # the default filter: level changes and detector candidates, not transients
+
+
 def scan(state: dict, since: str | None = None, until: str | None = None, site: str | None = None,
-         direction: str | None = None, label: str | None = "shift", case: str | None = None, timer: str | None = None,
+         direction: str | None = None, label: str | None = None, case: str | None = None, timer: str | None = None,
          limit: int = MAX_ALIGN) -> dict:
     """Filter the detector events, align them (cached), group them into incidents and store those."""
     events, problems = load_events(state)
+    labels = CHANGES if not label else None if label == "all" else (label,)
     sel = [e for e in events
            if (not since or e.date >= since) and (not until or e.date <= until)
-           and (not direction or e.direction == direction) and (not label or label == "all" or e.label == label)
+           and (not direction or e.direction == direction) and (labels is None or e.label in labels)
            and (not case or case in e.case) and (not timer or timer.lower() in e.timer.lower())
            and (not site or not e.site or site in e.site)]
     todo, more = sel[-limit:], max(0, len(sel) - limit)    # the newest events; older ones need since/until
@@ -71,21 +75,21 @@ def make_perf_tools(state: dict) -> list[Tool]:
     @tool(level="fetch")
     def perf_regressions(since: str | None = None, until: str | None = None, site: str | None = None,
                          direction: Literal["slower", "faster"] | None = None,
-                         label: Literal["shift", "transient", "all"] = "shift", case: str | None = None,
-                         timer: str | None = None, limit: int = MAX_ALIGN) -> str:
-        """Performance regressions of PASSED perf tests found by the change-point detector (timer shifts in the
+                         label: Literal["candidate", "shift", "transient", "all"] | None = None,
+                         case: str | None = None, timer: str | None = None, limit: int = MAX_ALIGN) -> str:
+        """Performance changes of PASSED perf tests found by the change-point detector (PELT boundaries in the
         ali-perf-data nightly timer series), aligned to runs and commits and grouped into perf incidents (same
-        machine, direction and commit range). For every event: machine, timer, median before/after and the measured
-        change, last good / first bad night with Albany and Trilinos commits, the case's other timers. Start here for
-        "what got slower", "performance regressions", "why is X slower". The change point is uncertain by the
-        detector window (+-5 days), so the commit range spans the whole window.
+        machine, direction and commit range). Every detection is a candidate that needs evidence. For every event:
+        machine, timer, the detector's direction and change_percent, median before/after and the measured change, the
+        two tested runs that bracket the boundary with their Albany and Trilinos commits, the expanded window, the
+        case's other timers. Start here for "what got slower", "performance regressions", "why is X slower".
 
         Args:
             since: First event date, YYYY-MM-DD (default: all).
             until: Last event date, YYYY-MM-DD.
             site: Machine, e.g. "blake.sandia.gov".
             direction: "slower" or "faster" (default both).
-            label: "shift" (persistent level change, default), "transient" (one-night blips) or "all".
+            label: Default: detector candidates and labelled shifts. "transient" (one-night blips) or "all".
             case: Substring of the test case name, e.g. "humboldt".
             timer: Substring of the timer name, e.g. "Fill".
             limit: Max events aligned in this call (default 25, the newest matching ones).
@@ -102,7 +106,8 @@ def make_perf_tools(state: dict) -> list[Tool]:
             {"id": i["id"], "kind": i["kind"], "n_tests": i["n_tests"], "build": i["build"], "site": i["site"],
              "code_changed": i["code_changed"], "status": (state["store"].incident(i["id"]) or {}).get("status")}
             for i in r["incidents"]], "more": r["more"]}
-        text = perfregress.render_list(r["incidents"], r["unaligned"], len(r["aligned"]), r["more"])
+        text = (perfevents.describe_source(state.get("perf_events_path")) + "\n"
+                + perfregress.render_list(r["incidents"], r["unaligned"], len(r["aligned"]), r["more"]))
         if r["problems"]:
             text += f"\nData warning: {len(r['problems'])} malformed event line(s) were skipped: " + "; ".join(r["problems"][:3])
         return clip(text, 9000)

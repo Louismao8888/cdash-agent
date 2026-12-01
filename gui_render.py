@@ -40,7 +40,7 @@ CONFIDENCE_STYLE = {"high": ("verified", "green"), "medium": ("rule", "orange"),
 class Actions(Protocol):
     """What cards can ask the page to do (implemented in gui.py)."""
     def open_incident(self, incident_id: str) -> Any: ...
-    def investigate(self, incident_id: str) -> Any: ...
+    def investigate(self, incident_id: str, window: str = "tight") -> Any: ...
     def ask(self, question: str, code: bool = False) -> Any: ...
     def resolve(self, incident_id: str, text: str = "") -> Any: ...
     def dismiss(self, incident_id: str, reason: str = "") -> Any: ...
@@ -299,6 +299,10 @@ def incident_view(inc: dict, actions: Actions) -> None:
     with ui.row().classes("gap-2"):
         ui.button(tr("btn_investigate"), icon="travel_explore", on_click=lambda: actions.investigate(iid)) \
             .props("flat dense")
+        if (inc.get("perf") or {}).get("expanded"):
+            ui.button(tr("btn_expanded"), icon="unfold_more",
+                      on_click=lambda: actions.investigate(iid, window="expanded")).props("flat dense") \
+                .tooltip(tr("tip_expanded", s=inc["perf"]["expanded"]["nights"][0], e=inc["perf"]["expanded"]["nights"][1]))
         ui.button(tr("btn_ask_why"), icon="psychology",
                   on_click=lambda: actions.ask(tr("ask_why_q", id=iid), code=True)).props("flat dense")
         ui.button(tr("btn_resolve"), icon="check", on_click=lambda: actions.resolve(iid)).props("flat dense color=green")
@@ -448,6 +452,11 @@ def pr_unit_card(repo: str, slug: str | None, u: dict) -> None:
                 ui.label(tr("no_pr")).classes("text-grey-7")
             ui.label(u.get("title") or "").classes("text-sm ellipsis")
         with ui.row().classes("gap-1"):
+            pos = u.get("window_position")       # perf incidents, expanded window (perfregress._mark_positions)
+            if pos == "after":
+                chip(tr("pos_after"), "schedule", "grey-4", "grey-9")
+            elif pos == "before":
+                chip(tr("pos_before"), "history", "grey-3")
             if s.get("changes_test_values"):
                 chip(tr("sig_test_values", n=len(s["changes_test_values"])), "tune", "purple-1", "purple-9")
             m = s.get("matches_build_errors") or {}
