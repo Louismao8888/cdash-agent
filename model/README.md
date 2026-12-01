@@ -25,7 +25,8 @@ python -m unittest discover -s tests -v
 ```
 
 Runtime dependencies are numpy, pandas, scipy and pinned ruptures 1.1.10. Plotly,
-ipywidgets and ipykernel are needed only for human labeling. There is no sklearn,
+ipywidgets and ipykernel are needed only for human labeling (`.[labeling]`); matplotlib only
+for `notebooks/Model_Selection.ipynb` (`.[evaluation]`). There is no sklearn,
 Isolation Forest, CUSUM, Sandia helper-library, or absolute author-path dependency.
 
 ## Download Sandia data
