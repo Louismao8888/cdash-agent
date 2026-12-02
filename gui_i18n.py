@@ -33,6 +33,10 @@ STRINGS: dict[str, tuple[str, str]] = {
     "perf_median": ("median {v} s over {n} nights", "{n} 晚中位数 {v} 秒"),
     "perf_step": ("largest step {p} → {n} ({pct})", "最大阶跃 {p} → {n}（{pct}）"),
     "perf_step_no_commits": (" · no commit change that night", " · 当晚 commit 没有变化"),
+    "perf_failed_step": ("The test failed on {k} nights in between, but its runs still recorded this timer: "
+                         "{p} {pv} s → {n} {v} s, then ~{m} s while failing",
+                         "中间有 {k} 晚测试失败，但计时仍有记录：{p} {pv} 秒 → {n} {v} 秒，失败期间约 {m} 秒"),
+    "perf_failed_step_unused": (" · not used to narrow the window", " · 未用于缩小窗口"),
     "col_timer": ("Timer", "计时器"),
     "col_before": ("Before", "之前"),
     "col_after": ("After", "之后"),

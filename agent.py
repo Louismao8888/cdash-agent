@@ -136,7 +136,10 @@ investigate(id, window="expanded"): three runs before and after the boundary, ne
 covers the boundary's uncertainty, it is not a statistical confidence interval. (3) PR units marked "AFTER THE FLAGGED \
 DATE" are context, not causes, unless the evidence shows the boundary itself is later. (4) A range marked APPROXIMATE \
 (commits inferred from other cases of the night, or a +-5-day calendar fallback when tested commits are missing) must \
-be called approximate in the answer.
+be called approximate in the answer. (5) When the test FAILED between the two passed runs, the window is long; if the \
+failed runs still recorded the timers, investigate(id) uses the two nights where those timings put the step \
+("located" window). Say that the location comes from failed runs' timings, and check whether the change that made the \
+test fail is the same one that moved the timers (get the failure incident of those nights).
 - Events with a calendar window (the labelled simulated input) instead have a "largest step" night: the commits that \
 reached the machine exactly that night are the strongest candidates, and a PR merged after it cannot have caused it.
 

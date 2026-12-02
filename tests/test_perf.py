@@ -421,6 +421,71 @@ def test_calendar_fallback_when_tested_commits_are_missing():
     assert "fallback" in perfregress.window_line(inc) and "APPROXIMATE" in perfregress.window_line(inc)
 
 
+def failing_nights(values: dict, albany_change: str = "2026-06-05"):
+    """nights() where the test FAILED from 05-31 to 06-10 (passed runs 05-30 and 06-11 bracket a long window);
+    `values` overrides the failed runs' Total Fill Time (None removes it); Albany also changes on albany_change."""
+    n = nights()
+    for day, d in n["blake.sandia.gov"].items():
+        e = d[CASE]
+        if day >= albany_change:
+            e["Albany git commit id"] = "06013c7e5"
+        if "2026-05-31" <= day <= "2026-06-10":
+            e["passed"] = False
+            if day in values:
+                if values[day] is None:
+                    del e["timers"]["Albany: Total Fill Time:"]
+                else:
+                    e["timers"]["Albany: Total Fill Time:"] = values[day]
+    return n
+
+
+LONG = dict(old="2026-05-30", new="2026-06-11", xs="2026-05-27", xe="2026-06-14")
+
+
+def test_failed_runs_locate_the_step_inside_a_long_window(store, repos):
+    a = perfregress.align(pelt_event(**LONG), FakeSeries(failing_nights({})))
+    assert (a["last_good"]["day"], a["first_bad"]["day"]) == ("2026-05-30", "2026-06-11") and a["gaps"] == []
+    fs = a["failed_step"]
+    assert (fs["prev_night"], fs["night"]) == ("2026-05-31", "2026-06-01") and not fs["prev_passed"]
+    assert fs["trilinos"] == ["aaaaaaaaaaa", "bbbbbbbbbbb"] and fs["albany"] == ["06013c7e4", "06013c7e4"]
+    assert fs["failed_after"] == {"n": 10, "median": 10.5} and fs["n_failed_nights"] == 11
+    assert perfregress.locates(fs) and a["before"]["median"] == 10.0      # the medians still use passed runs only
+    inc = perfregress.group([a])[0]
+    loc = inc["perf"]["located"]
+    assert loc["nights"] == ["2026-05-31", "2026-06-01"]
+    assert loc["trilinos"]["changed"] and not loc["albany"]["changed"]    # the 06-05 Albany change is not in it
+    assert inc["ranges"]["albany"]["changed"]                             # ... but in the passed-run window
+    assert "the test FAILED in between" in perfregress.window_line(inc)
+    assert "failed runs still recorded the timer (11 of 11" in perfregress.render_event(a)
+    ev = perfregress.investigate(inc, repos, store)
+    joined = " ".join(ev["summary"])
+    assert ev["window"]["kind"] == "located" and ev["window"]["passed_nights"] == ["2026-05-30", "2026-06-11"]
+    assert "Investigation window (located): nights 2026-05-31..2026-06-01" in joined
+    assert "failed runs' timings" in joined and "the same level" in joined
+    wide = perfregress.investigate(inc, repos, store, window="expanded")
+    assert wide["window"]["kind"] == "expanded"
+
+
+@pytest.mark.parametrize("values, why", [
+    # back and forth: new level from 06-01, old level again from 06-06 (aborted runs?), new again at 06-11
+    ({f"2026-06-{d:02d}": 2.0 for d in range(6, 11)}, "values go back and forth"),
+    # the failed runs after the step are far above the new level: not complete runs
+    ({f"2026-06-{d:02d}": 99.0 for d in range(1, 11)}, "failed runs not at the new level"),
+])
+def test_failed_runs_that_do_not_show_a_clean_step_do_not_narrow(values, why):
+    a = perfregress.align(pelt_event(**LONG), FakeSeries(failing_nights(values)))
+    assert a["failed_step"] and not perfregress.locates(a["failed_step"])
+    assert why in perfregress.render_event(a) and "NOT used to narrow" in perfregress.render_event(a)
+    assert "located" not in perfregress.group([a])[0]["perf"]
+
+
+def test_failed_runs_without_timers_leave_the_window_as_it_is():
+    gone = {f"2026-{m}": None for m in ["05-31"] + [f"06-{d:02d}" for d in range(1, 11)]}
+    a = perfregress.align(pelt_event(**LONG), FakeSeries(failing_nights(gone)))
+    assert a["failed_nights"] and a.get("failed_step") is None
+    assert "located" not in perfregress.group([a])[0]["perf"]
+
+
 def test_units_after_the_flagged_date_are_context_only():
     inc = {"ranges": {"albany": {"from": "a3", "to": "a5"}, "trilinos": {"from": "t3", "to": "t5"}}}
     expanded = {"albany": {"from": "a1", "to": "a8"}, "trilinos": {"from": "t3", "to": "t5"}}

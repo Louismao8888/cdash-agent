@@ -168,7 +168,9 @@ def make_triage_tools(state: dict) -> list[Tool]:
             refresh: Recompute instead of using the cached result (default false).
             judge: Also ask the cheap sub-call model to rate the top PRs (one stateless call each; default false).
             window: Perf incidents (P...) only: "tight" (default) = the two tested runs that bracket the detector's
-                boundary; "expanded" = three runs either side, only when the tight window's evidence is inconclusive.
+                boundary, or, when the test failed in between and its failed runs recorded the timers, the two
+                nights where those timings put the step ("located"); "expanded" = three runs either side, only when
+                the tight window's evidence is inconclusive.
         """
         inc = incident(incident_id)
         if inc is None:

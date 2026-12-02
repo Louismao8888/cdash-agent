@@ -30,7 +30,7 @@ from perfevents import PerfEvent
 from perfseries import PROFILE_TIMERS, PerfSeries
 from regress import _range, range_key
 
-ALIGN_VERSION = 4
+ALIGN_VERSION = 5
 FALLBACK_DAYS = 5           # calendar fallback around the change date when the tested commits are unavailable
 STEP_NIGHTS = 5             # nights on each side compared when locating the step night
 BASELINE_DAYS = 15          # nights before the window start / after the window end used for the medians
@@ -166,6 +166,9 @@ def align(ev: PerfEvent, series: PerfSeries, baseline_days: int = BASELINE_DAYS,
     out["commit_changes"] = [r["day"] for prev, r in zip(inside, inside[1:])
                              if (prev["albany"], prev["trilinos"]) != (r["albany"], r["trilinos"])]
     out["failed_nights"] = [d.isoformat() for d, e in all_runs if lg[0] <= d <= fb[0] and e.get("passed") is not True]
+    if ev.label != "transient" and out["failed_nights"]:
+        out["failed_step"] = _failed_step(site, series, all_runs, lg[0], fb[0], ev, b_med, a_med,
+                                          len(out["failed_nights"]))
     if ev.label != "transient" and ev.window_source != "tested-runs":
         # Only a calendar window needs the step night: a detector boundary already is the step.
         out["step"] = _step(site, series, base, lg[0], fb[0], ev)
@@ -231,6 +234,52 @@ def _step(site: str, series: PerfSeries, pts: list, lg: date, fb: date, ev: Perf
     return {"prev_night": prev["day"], "night": cur["day"], "pct": pct, "before": b, "after": a,
             "albany": [prev["albany"], cur["albany"]], "trilinos": [prev["trilinos"], cur["trilinos"]],
             "commits_changed": (prev["albany"], prev["trilinos"]) != (cur["albany"], cur["trilinos"])}
+
+
+def _failed_step(site: str, series: PerfSeries, all_runs: list, lg: date, fb: date, ev: PerfEvent,
+                 b_med: float | None, a_med: float | None, n_failed_nights: int) -> dict | None:
+    """Where the level changed when the test FAILED between the two passed runs (a long window: the detector's series
+    has passed runs only). A failed test usually still completed and recorded its timers (its answer check failed),
+    so those values can locate the step: the first night from which every value up to the passed run after the
+    window is on the new side of the midpoint between the before and after medians.
+       clean       no value before that night is on the new side (a one-step change, not back and forth)
+       consistent  the failed runs after the step sit at the new level (median within half the shift of it), so
+                   they are complete runs, not aborted ones
+    Only a clean, consistent step whose commits changed narrows the investigation (_windows: "located")."""
+    if b_med is None or a_med is None or a_med == b_med:
+        return None
+    pts = [(d, e, v) for d, e in all_runs if lg <= d <= fb and (v := series.value(site, e, ev.timer)) is not None]
+    failed = [p for p in pts if p[1].get("passed") is not True]
+    if not failed:
+        return None
+    mid = (b_med + a_med) / 2
+    new_side = (lambda v: v > mid) if a_med > b_med else (lambda v: v < mid)
+    j = len(pts)
+    while j > 0 and new_side(pts[j - 1][2]):
+        j -= 1
+    if j in (0, len(pts)):
+        return None
+    prev = _run(site, series, pts[j - 1][0], pts[j - 1][1], ev.timer)
+    cur = _run(site, series, pts[j][0], pts[j][1], ev.timer)
+    after = [p[2] for p in pts[j:] if p[1].get("passed") is not True]
+    before = [p[2] for p in pts[:j] if p[1].get("passed") is not True]
+    f_after = _median(after)
+    return {"prev_night": prev["day"], "night": cur["day"], "prev_value": prev["value"], "value": cur["value"],
+            "prev_passed": prev["passed"] is True, "night_passed": cur["passed"] is True,
+            "pct": _pct(prev["value"], cur["value"]),
+            "albany": [prev["albany"], cur["albany"]], "trilinos": [prev["trilinos"], cur["trilinos"]],
+            "commits_changed": (prev["albany"], prev["trilinos"]) != (cur["albany"], cur["trilinos"]),
+            "commits_known": all([prev["albany"], prev["trilinos"], cur["albany"], cur["trilinos"]]),
+            "clean": not any(new_side(p[2]) for p in pts[:j]),
+            "consistent": f_after is None or abs(f_after - a_med) <= abs(a_med - b_med) / 2,
+            "n_failed_nights": n_failed_nights, "n_failed_values": len(failed),
+            "failed_after": {"n": len(after), "median": f_after},
+            "failed_before": {"n": len(before), "median": _median(before)}}
+
+
+def locates(st: dict | None) -> bool:
+    """A failed-run step that may replace the long passed-run window (see _failed_step)."""
+    return bool(st and st["clean"] and st["consistent"] and st["commits_changed"] and st["commits_known"])
 
 
 def align_cached(ev: PerfEvent, series: PerfSeries, store=None, events: list[PerfEvent] | None = None) -> dict:
@@ -306,7 +355,10 @@ def _windows(items: list[dict]) -> dict:
        quality        worst range quality of the events; approximate unless all are tested
        expanded       commit range from the earliest expanded last-good run to the latest expanded first run
                       (three runs either side of each boundary, never across another detected change)
-       fallback       +-FALLBACK_DAYS calendar days around the change dates, when tested commits are missing"""
+       fallback       +-FALLBACK_DAYS calendar days around the change dates, when tested commits are missing
+       located        the test failed between the two passed runs, but its failed runs recorded the timers and put
+                      the step of every event on known nights: the commit range of those nights (investigate's
+                      tight window then uses it)"""
     qs = [a.get("range") or {"quality": "calendar", "approximate": True} for a in items]
     out: dict = {"window_source": "tested-runs" if all(q.get("window") == "tested-runs" for q in qs) else "calendar",
                  "quality": max((q["quality"] for q in qs), key=QUALITY_ORDER.index),
@@ -320,6 +372,15 @@ def _windows(items: list[dict]) -> dict:
     fbs = [q["fallback"] for q in qs if q.get("fallback")]
     if fbs:
         out["fallback"] = {"start": min(f["start"] for f in fbs), "end": max(f["end"] for f in fbs)}
+    steps = [a.get("failed_step") for a in items]
+    if steps and all(locates(s) for s in steps):
+        s0 = min(steps, key=lambda s: s["prev_night"])
+        s1 = max(steps, key=lambda s: s["night"])
+        out["located"] = {"albany": _range(s0["albany"][0], s1["albany"][1]),
+                          "trilinos": _range(s0["trilinos"][0], s1["trilinos"][1]),
+                          "nights": [s0["prev_night"], s1["night"]],
+                          "n_failed_nights": max(s["n_failed_nights"] for s in steps),
+                          "n_failed_values": max(s["n_failed_values"] for s in steps)}
     out["detector"] = [{"event_id": a["event_id"], "direction": a["event"]["direction"],
                         "change_percent": a["event"]["stats"].get("pct")} for a in items]
     return out
@@ -370,6 +431,19 @@ def render_event(a: dict) -> str:
                      f"{STEP_NIGHTS} nights each side); commits then: albany {_s(st['albany'][0])}->{_s(st['albany'][1])} "
                      f"trilinos {_s(st['trilinos'][0])}->{_s(st['trilinos'][1])}"
                      + ("" if st["commits_changed"] else " (NO commit change on that night)"))
+    if a.get("failed_step"):
+        fs = a["failed_step"]
+        fa = fs["failed_after"]
+        lines.append(f"  failed runs still recorded the timer ({fs['n_failed_values']} of {fs['n_failed_nights']} failed "
+                     f"nights): step {fs['prev_night']} ({_f(fs['prev_value'])} s) -> {fs['night']} ({_f(fs['value'])} s)"
+                     + (f"; failed runs after it: median {_f(fa['median'])} s over {fa['n']}" if fa["n"] else "")
+                     + f"; commits then: albany {_s(fs['albany'][0])}->{_s(fs['albany'][1])} trilinos "
+                     f"{_s(fs['trilinos'][0])}->{_s(fs['trilinos'][1])}"
+                     + ("" if locates(fs) else " (NOT used to narrow the window: "
+                        + ", ".join(w for w, bad in (("values go back and forth", not fs["clean"]),
+                                                     ("failed runs not at the new level", not fs["consistent"]),
+                                                     ("no commit change that night", not fs["commits_changed"]),
+                                                     ("commits unknown", not fs["commits_known"])) if bad) + ")"))
     if a.get("failed_nights"):
         lines.append(f"  the test FAILED on: {', '.join(a['failed_nights'])}")
     if a.get("after_blip", {}).get("median") is not None:
@@ -387,6 +461,10 @@ def window_line(inc: dict) -> str:
     q = f"commit range {p.get('quality', '?')}{', APPROXIMATE' if p.get('approximate') else ''}"
     if p.get("window_source") == "tested-runs":
         out = (f"investigation window: nights {w[0]} .. {w[1]}, the two runs that bracket the detector's boundary ({q})")
+        if p.get("located"):
+            loc = p["located"]["nights"]
+            out += (f"; the test FAILED in between, but its failed runs recorded the timers: the step is between "
+                    f"nights {loc[0]} and {loc[1]}, and investigate(id) uses those nights")
         if p.get("expanded"):
             x = p["expanded"]["nights"]
             out += f"; if inconclusive: investigate(id, window='expanded') covers {x[0]} .. {x[1]}"
@@ -461,6 +539,10 @@ def _window_ranges(inc: dict, repos, window: str) -> tuple[dict, dict]:
     if window == "expanded" and p.get("expanded"):
         ranges = {k: p["expanded"][k] for k in ("albany", "trilinos")}
         info = {"kind": "expanded", "nights": p["expanded"]["nights"], "approximate": bool(p.get("approximate"))}
+    elif window != "expanded" and p.get("located"):
+        ranges = {k: p["located"][k] for k in ("albany", "trilinos")}
+        info = {"kind": "located", "nights": p["located"]["nights"], "passed_nights": p["window"],
+                "approximate": bool(p.get("approximate"))}
     else:
         ranges = {k: inc["ranges"][k] for k in ("albany", "trilinos")}
         info = {"kind": "tight" if p.get("window_source") == "tested-runs" else "calendar", "nights": p["window"],
@@ -486,7 +568,10 @@ def _window_ranges(inc: dict, repos, window: str) -> tuple[dict, dict]:
 def _mark_positions(code: dict, repos, inc: dict, ranges: dict) -> None:
     """In an expanded window, label each PR unit by where its commits are relative to the tight window: before it,
     in it, or after the flagged change date (context only, not automatically a cause). Units after the date rank last."""
-    tight = inc["ranges"]
+    located = (inc.get("perf") or {}).get("located")
+    tight = located or inc["ranges"]          # a step located from failed runs is the real boundary
+    after_tag = ("[AFTER THE STEP located from failed runs: context, not automatically a cause] " if located
+                 else "[AFTER THE FLAGGED DATE: context, not automatically a cause] ")
     for name in ("albany", "trilinos"):
         c = code.get(name) or {}
         t, x = tight.get(name) or {}, ranges.get(name) or {}
@@ -507,7 +592,7 @@ def _mark_positions(code: dict, repos, inc: dict, ranges: dict) -> None:
             shas = {cm["sha"] for cm in u.get("commits", [])}
             if shas and shas <= after:
                 u["window_position"] = "after"
-                u["title"] = "[AFTER THE FLAGGED DATE: context, not automatically a cause] " + u.get("title", "")
+                u["title"] = after_tag + u.get("title", "")
             elif shas & inside:
                 u["window_position"] = "tight"
             else:
@@ -538,6 +623,15 @@ def investigate(inc: dict, repos, store=None, use_api: bool = True, refresh: boo
             store.put_investigation(rk, code)
     if winfo["kind"] == "expanded":
         _mark_positions(code, repos, inc, ranges)
+    if winfo["kind"] == "located":           # how much the failed runs' timings narrowed the passed-run window
+        winfo["passed_counts"] = {}
+        for name in ("albany", "trilinos"):
+            r = inc["ranges"][name]
+            try:
+                winfo["passed_counts"][name] = (repos[name].count(r["from"], r["to"], first_parent=True)
+                                                if r.get("changed") else 0)
+            except Exception:                # repository unavailable: the summary leaves the count out
+                winfo["passed_counts"][name] = None
     pt_inc = {**inc, "ranges": {**inc["ranges"], "ali-perf-tests": {"from_time": f"{winfo['nights'][0]}T00:00:00",
                                                                      "to_time": f"{winfo['nights'][1]}T23:59:59"}}}
     ev = {"incident": inc["id"], "title": inc["title"], "kind": inc["kind"], "site": inc["site"], "build": inc["build"],
@@ -614,6 +708,21 @@ def summarize(inc: dict, ev: dict) -> list[str]:
             if x:
                 msg += (f". If this evidence is inconclusive, investigate(id, window='expanded') covers nights "
                         f"{x['nights'][0]}..{x['nights'][1]} (up to 3 runs either side, not across another detected change)")
+        elif win["kind"] == "located":
+            pc = win.get("passed_counts") or {}
+            wide = " + ".join(f"{pc[k]} {k}" for k in ("albany", "trilinos") if pc.get(k) is not None)
+            pw = win.get("passed_nights") or w
+            loc = inc["perf"]["located"]
+            msg = (f"Investigation window (located): nights {n0}..{n1}; {rng}. The test FAILED on "
+                   f"{loc['n_failed_nights']} nights between the two passed runs {pw[0]}..{pw[1]}"
+                   + (f" ({wide} first-parent commits)" if wide else "")
+                   + f", but {loc['n_failed_values']} failed runs still recorded the timers: the level changed between "
+                   f"nights {n0} and {n1} and stayed at the new level, so the step came with these commits. The "
+                   "location rests on failed runs' timings (their answer check failed; the runs completed): say so")
+            x = inc["perf"].get("expanded")
+            if x:
+                msg += (f". If this evidence is inconclusive, investigate(id, window='expanded') covers nights "
+                        f"{x['nights'][0]}..{x['nights'][1]}")
         elif win["kind"] == "expanded":
             n_after = sum(1 for name in ("albany", "trilinos") for u in ev["code"][name].get("units", [])
                           if u.get("window_position") == "after")
@@ -629,6 +738,14 @@ def summarize(inc: dict, ev: dict) -> list[str]:
         if win.get("approximate") and win["kind"] != "fallback":
             msg += f" (commit range {inc['perf'].get('quality')}: APPROXIMATE)"
         out.append(msg + ".")
+    for a in items[:3]:
+        fs = a.get("failed_step")
+        if fs and fs["failed_after"]["n"]:
+            out.append(f"Failed runs of {a['event_id']}: {fs['prev_night']} {_f(fs['prev_value'])} s -> {fs['night']} "
+                       f"{_f(fs['value'])} s ({_p(fs['pct'])}); while failing after the step the timer stayed at a median "
+                       f"{_f(fs['failed_after']['median'])} s over {fs['failed_after']['n']} runs, the passed runs after "
+                       f"the window {_f(a['after']['median'])} s: the same level"
+                       + ("." if locates(fs) else ", but this step is NOT used to narrow the window (see the event)."))
     steps = [(a["event_id"], a["step"]) for a in items if a.get("step")]
     for eid, st in steps[:3]:
         if st["commits_changed"]:

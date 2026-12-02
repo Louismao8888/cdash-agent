@@ -14,6 +14,7 @@ from typing import Any, Protocol
 from nicegui import ui
 
 from events import Answer, Notice, ToolResult, ToolStart
+import perfregress
 from gui_i18n import t as tr
 from repos import REPO_SPECS
 
@@ -360,6 +361,17 @@ def perf_transition_view(t: dict) -> None:
                          + (f" · albany {short(st['albany'][0])}→{short(st['albany'][1])} · trilinos "
                             f"{short(st['trilinos'][0])}→{short(st['trilinos'][1])}" if st["commits_changed"]
                             else tr("perf_step_no_commits"))).classes("font-mono")
+        fs = a.get("failed_step")
+        if fs:
+            with ui.column().classes("gap-0 text-xs perf-failed-step"):
+                with ui.row().classes("items-center gap-1 no-wrap"):
+                    ui.icon("stairs", color="deep-orange")
+                    ui.label(tr("perf_failed_step", k=fs["n_failed_nights"], p=fs["prev_night"],
+                                pv=_num(fs["prev_value"]), n=fs["night"], v=_num(fs["value"]),
+                                m=_num(fs["failed_after"]["median"]))).classes("font-medium")
+                ui.label(f"albany {short(fs['albany'][0])}→{short(fs['albany'][1])} · trilinos "
+                         f"{short(fs['trilinos'][0])}→{short(fs['trilinos'][1])}"
+                         + ("" if perfregress.locates(fs) else tr("perf_failed_step_unused"))).classes("font-mono")
         rows = [{"timer": p["timer"], "before": _num(p["before"]), "after": _num(p["after"]), "pct": _pct(p["pct"])}
                 for p in a.get("profile") or []]
         if rows:
