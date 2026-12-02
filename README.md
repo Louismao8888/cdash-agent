@@ -1,223 +1,539 @@
-# CDash 分诊 Agent（Albany）
+# CDash Triage Agent for Albany
 
-从 [my.cdash.org](https://my.cdash.org/index.php?project=Albany) 拉取 Albany 每天的 build 和 test，找出**新出现的失败**（PASSED → FAILED），给出新旧值、差值、机器、commit 对，再到 Albany / Trilinos / ali-perf-tests 三个仓库里查两次 run 之间的 commit、PR 和改动文件，最后由模型综合证据回答问题。模型来自 [OpenRouter](https://openrouter.ai) 或 Stanford AI API Gateway，由用户选择。
+An evidence-driven assistant for the nightly testing of [Albany](https://github.com/sandialabs/Albany) and
+Albany Land Ice (ALI). It reads the results published on [CDash](https://my.cdash.org/index.php?project=Albany),
+finds tests that newly fail and passing tests whose performance changes, and traces each finding to the commits
+and pull requests that could have caused it. A language model explains the evidence, and a person makes the final
+decision.
 
-## 运行
+[Overview](#overview) · [Getting started](#getting-started) · [Usage](#usage) ·
+[Performance regressions](#performance-regressions) · [Models and cost](#models-and-cost) ·
+[Architecture](#architecture) · [Development](#development)
+
+---
+
+## Table of contents
+
+- [Overview](#overview)
+- [Getting started](#getting-started)
+- [Usage](#usage)
+- [Performance regressions](#performance-regressions)
+- [Models and cost](#models-and-cost)
+- [Memory](#memory)
+- [Architecture](#architecture)
+- [Data sources and provenance](#data-sources-and-provenance)
+- [Known data issues](#known-data-issues)
+- [Development](#development)
+- [Limitations and roadmap](#limitations-and-roadmap)
+- [Acknowledgments](#acknowledgments)
+- [License](#license)
+
+## Overview
+
+### What it does
+
+- **Failure triage.** For a given test day the agent finds every test that went from PASSED to FAILED. It parses the
+  regression comparison (computed and expected values, tolerances) and identifies the machine, the build and the
+  pair of tested Albany and Trilinos commits. Tests that broke together for the same reason are grouped into one
+  incident.
+- **Performance regressions.** It takes change-point candidates from a PELT detector that runs over the nightly
+  timers of passing performance tests. Each candidate is checked against the raw timings, and its commit window is
+  narrowed according to an explicit window policy.
+- **Code investigation.** It lists the commits and pull requests between the last good run and the first bad run in
+  Albany, Trilinos and the ALI performance-test inputs, and ranks them with deterministic signals. The model then
+  reads the relevant diffs.
+- **Explanation with a human in the loop.** The model answers in natural language and cites the tool results it
+  relied on. Each answer ends in a structured conclusion with a confidence level and a question for a person.
+
+### Design principles
+
+1. **Deterministic first.** Ordinary, tested code does the detection, parsing, grouping, commit ranges and
+   pull-request attribution. The language model never computes these. It reads their output and writes the
+   explanation.
+2. **Evidence before conclusions.** A detection is a candidate until the data confirms it. Claims are grounded in
+   tool results, and each conclusion says how confident it is and what a person still has to decide.
+3. **The person decides.** Users choose the model, approve paid models and any write action, and confirm or dismiss
+   every conclusion.
+4. **Reproducible and offline-capable.** Every fetched artifact is cached. With `--offline` the agent replays from the
+   cache and never touches the network.
+
+## Getting started
+
+### Prerequisites
+
+- Python 3 (developed and tested with Python 3.13).
+- Git. The agent keeps partial clones of the investigated repositories under `data/repos/`.
+- Network access to my.cdash.org, GitHub and the chosen model provider. None of these are needed with `--offline`.
+- A key for at least one model provider: [OpenRouter](https://openrouter.ai) or the Stanford AI API Gateway. The
+  deterministic reports (`--triage`) need no key.
+
+### Installation
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python agent.py --date 2026-10-07      # 启动时先问用哪个模型
+git clone https://github.com/Louismao8888/cdash-agent.git
+cd cdash-agent
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
 ```
 
-- **Key 都放在项目根目录的 `.env`**（已 gitignore，不要提交）：
+The performance detector in `model/` has its own environment; see
+[Setting up the detector](#setting-up-the-detector).
 
-  ```
-  GITHUB_TOKEN=github_pat_...
-  OPENROUTER_API_KEY=sk-or-v1-...
-  STANFORD_AI_API_KEY=...
-  ```
+### Configuration
 
-  只填用得到的就行。环境变量里已有的同名变量优先于 `.env`。
-- `GITHUB_TOKEN`：只需要读公开仓库的权限，API 限额从 60 次/小时提到 5000 次/小时。没有 token 也能用，PR 归属会退回本地匹配。
-- **不调用任何模型的分诊报告**：`.venv/bin/python agent.py --triage --date 2026-10-07`（加 `--judge` 会用便宜的子调用模型给嫌疑 PR 打分）。
-- 单次提问：`.venv/bin/python agent.py --date 2026-10-07 -q "10-07 新坏了哪些测试？是哪个改动导致的？"`（加 `--code` 等同于 `/code`）
-- **GUI**：`.venv/bin/python gui.py --date 2026-10-07`，然后打开 http://127.0.0.1:8080（默认只监听本机；`--port`、`--offline` 等参数和 REPL 相同）。详见下面的 [GUI](#gui)。
-- 离线：`--offline` 只用本地缓存，不访问 CDash / GitHub，也不会覆盖缓存。需要联网的 CDash 工具（`test_history`、`cdash_graphql`）在离线时直接报错，不会返回空结果。
-- 测试：`.venv/bin/pip install -r requirements-dev.txt && .venv/bin/pytest -q tests`（离线，用 `tests/fixtures` 里裁剪过的真实数据；需要 git 仓库的测试在没有 `data/repos` 时自动跳过）。
+Credentials are read from a `.env` file in the repository root. The file is listed in `.gitignore` and must never
+be committed. Provide only the keys you use; variables already set in the environment take precedence.
 
-### REPL 命令
+```dotenv
+GITHUB_TOKEN=github_pat_...
+OPENROUTER_API_KEY=sk-or-v1-...
+STANFORD_AI_API_KEY=...
+```
 
-带 * 的命令不调用模型，直接运行确定性代码，免费。
-
-| 命令 | 作用 |
+| Variable | Purpose |
 |---|---|
-| `/new [DATE]` * | 当天新出现的失败，按事件（incident）分组 |
-| `/code 问题` | 提问，但模型必须先用 `show_diff` 读代码改动才能回答：不读就追问一次并强制调用 `show_diff`；还不读，就在回答末尾标出警告。回答末尾列出实际读过的 diff |
-| `/incidents [STATUS]` * | 已保存的事件（open / explained / needs-human / dismissed / all） |
-| `/incident ID` * | 一个事件的全部细节 |
-| `/investigate ID` * | 这个事件背后的 commit / PR / 文件证据（failure 的 `I…` 和性能的 `P…` 都可以） |
-| `/perf [SINCE [UNTIL]]` * | 通过测试的性能回归：检测器事件 → 对齐 → 性能 incident（见[性能回归](#性能回归通过的测试变慢变快)） |
-| `/resolve ID [结论]` * | 确认根因，标记为 explained（不写结论时用模型提议的结论）。模型自己只能标 `needs-human` |
-| `/dismiss ID 原因` * | 标记为不需要处理 |
-| `/remember 文本`、`/notes [词]` * | 存一条以后的会话也能看到的笔记 / 搜索笔记 |
-| `/pending`、`/approve N`、`/reject N` * | 模型提出的写操作（需要人批准才执行；目前还没有写工具） |
-| `/usage`、`/profile` * | 按角色统计的 token 和费用 / 当前用的模型 |
-| `/model [ROLE] [REF]` * | 不带参数：显示每个角色用的模型。`/model stanford:claude-opus-5-5` 切换 orchestrator，`/model subcall stanford:claude-haiku-4-5` 切换其他角色。换成付费模型前会先问 y/N。对话保留 |
-| `/costs [DAYS]` * | 各 API（provider）和模型的费用：问题数、调用数、token、费用、平均每个问题的费用。不带参数是全部历史，`/costs 7` 是最近 7 天。`/usage` 末尾也会列出本次会话的这张表 |
-| `/models [live]` * | 推荐的模型列表；`live` 另外列出 Stanford key 实际能用的全部模型 |
-| `/date D`、`/refresh` | 切换日期（对话保留）/ 重新抓取当天数据 |
-| `/reset`、`/quota`、`/quit` | 清空对话 / 免费额度 / 退出 |
+| `GITHUB_TOKEN` | Read-only access to public repositories. It raises the GitHub API limit from 60 to 5,000 requests per hour. It is optional: without it, pull-request attribution falls back to local matching. |
+| `OPENROUTER_API_KEY` | Models served by OpenRouter, both free and paid. |
+| `STANFORD_AI_API_KEY` | Models served by the Stanford AI API Gateway. |
 
-## GUI
+The following optional variables tune the agent's behavior:
 
-`gui.py`（NiceGUI）和 REPL 用同一个 `Agent`，所有浏览器标签页共享一个对话。
+| Variable | Default | Meaning |
+|---|---|---|
+| `AGENT_PROFILE` | `free` | Model profile; see [Profiles](#profiles). |
+| `AGENT_MODEL` | — | Orchestrator model as `provider:id`; overrides the profile. |
+| `AGENT_SESSION_BUDGET_USD` | `2` | Spending cap per session for paid models. |
+| `AGENT_DAILY_BUDGET_USD` | `5` | Spending cap per UTC day for paid models. |
+| `AGENT_LLM_TIMEOUT_S` | `60` | Longest silence allowed while a response is streaming. |
+| `AGENT_LLM_REQUEST_LIMIT_S` | `90` | Wall-clock limit for a single model request. |
+| `AGENT_QUESTION_DEADLINE_S` | `150` | Wall-clock limit for a question, after which the agent must answer. |
 
-- **选模型**：页面顶部的下拉框决定由哪个模型回答问题。🔒 表示缺少对应的 key；也可以直接输入任意 `provider:id`。选付费模型会先弹出确认框，取消就保持原来的模型。模型正在回答时不能切换。
-- **费用**：顶部 💳 按钮打开“各 API 的费用”：本次会话、最近 24 小时、全部历史，按 provider 和模型列出（和 `/costs` 相同）。
-- **左侧栏**（不调用模型）：当天新失败、按状态筛选的 incident 列表、待批准的操作。点开一个 incident 会显示每个测试的计算值/期望值/超出容差倍数、commit 对，并提供“调查代码”“问 agent 原因”“确认原因”“忽略”按钮。
-- **提问**：模型工作时，每次工具调用都实时显示成一行（转圈 → ✓），点开能看到结构化的结果卡片：diff 按文件折叠并高亮，PR 卡片显示信号标签，incident 显示比较表。“读代码”开关等同于 `/code`。
-- **回答**：模型用 `final_answer` 工具交回答案，GUI 把它显示成结论卡片（摘要、置信度、提议的原因、需要人来决定的事、证据链接、确认按钮），下面是 Markdown 正文。模型如果直接回文字，就只显示正文；正文里超过 8 行的代码块默认折叠，CDash / GitHub 链接显示成带图标的标签，Markdown 经过 sanitize。
-- 不做 token 流式：回答一次性显示，等待时看到的是工具调用的进度。
-- **语言**：界面默认英文，右上角的“中文 / EN”按钮切换，选择保存在 `.nicegui/`（已 gitignore）。界面字符串都在 `gui_i18n.py`。模型的回答不翻译，它用提问的语言回答。对话记录保存在服务端，所以切换语言或刷新页面都不会丢。
+### Quick start
 
-实现方式：`Agent.ask(on_event=...)` 发出 `events.py` 里的事件（`ToolStart`、`ToolResult`、`Notice`、`Answer`）。工具可以把给 GUI 的结构化数据放进 `state["display"]`（模型只看到文本），没有专门卡片的工具会显示成可折叠的原始文本，所以新加工具不需要先改 GUI。
+```bash
+# An interactive session for one test day (asks which model to use)
+.venv/bin/python agent.py --date 2026-10-07
 
-## 性能回归（通过的测试变慢/变快）
+# A deterministic triage report, without any language model
+.venv/bin/python agent.py --triage --date 2026-10-07
 
-除了 PASSED → FAILED，agent 也分析**仍然通过、但计时器水平发生变化**的性能测试。检测由组员的 PELT 检测器（`model/`，见 [model/README.md](model/README.md) 和 [model/MODEL_CARD.md](model/MODEL_CARD.md)）完成，agent 负责对齐、调查和下结论。
+# The web interface, served at http://127.0.0.1:8080
+.venv/bin/python gui.py --date 2026-10-07
+```
 
-### 一次性安装检测器的环境
+## Usage
 
-`model/` 有自己的依赖（numpy、pandas、scipy、ruptures），和 agent 的环境分开：
+### Command-line options
+
+`agent.py` and `gui.py` share the following options:
+
+| Option | Description |
+|---|---|
+| `--date D` | Test day: `YYYY-MM-DD`, `today` or `yesterday` (the default). |
+| `--profile NAME` | Models per role: `free`, `stanford`, `paid` or `opus`. |
+| `--model REF` | Orchestrator model as `provider:id`, for example `stanford:claude-opus-5-5`. |
+| `--effort LEVEL` | Reasoning effort of the orchestrator: `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. |
+| `--session-budget USD`, `--daily-budget USD` | Spending caps for paid models. |
+| `--lookback N` | Days to search back for a test's last result (default 7). |
+| `--offline` | Use cached data only. Network tools report an error rather than return empty results. |
+| `--perf-events PATH` | Detector events to read (a `perf-event/1` JSONL file or a directory). |
+
+`agent.py` also accepts:
+
+| Option | Description |
+|---|---|
+| `--triage` | Print the deterministic triage report for `--date` and exit. |
+| `--judge` | With `--triage`: also rate the top pull requests with the sub-call model. |
+| `--perf [SINCE [UNTIL]]` | With `--triage`: report performance regressions instead of failures. |
+| `-q`, `--question TEXT` | Ask one question and exit. |
+| `--code` | With `-q`: the model must read code diffs before answering (as `/code`). |
+
+`gui.py` also accepts `--host` (default `127.0.0.1`, local access only) and `--port` (default `8080`).
+
+### Interactive commands
+
+Commands marked with an asterisk run deterministic code only. They make no model call and cost nothing.
+
+| Command | Description |
+|---|---|
+| `/new [DATE]` \* | New failures (PASSED → FAILED) of the day, grouped into incidents. |
+| `/code QUESTION` | Ask a question that must be answered from the code. If the model has not read a diff with `show_diff`, it is asked once more and `show_diff` is forced; if it still has not, the answer carries a warning. The answer lists the diffs that were actually read. |
+| `/incidents [STATUS]` \* | Stored incidents: `open`, `explained`, `needs-human`, `dismissed` or `all`. |
+| `/incident ID` \* | One incident in full. |
+| `/investigate ID` \* | The commit, pull-request and file evidence behind an incident, either a failure (`I…`) or a performance incident (`P…`). |
+| `/perf [SINCE [UNTIL]]` \* | Performance regressions of passing tests: detector events, aligned and grouped into incidents. |
+| `/resolve ID [CONCLUSION]` \* | Confirm the cause and mark the incident explained. Without a conclusion, the model's proposed one is used. The model itself can only mark an incident `needs-human`. |
+| `/dismiss ID REASON` \* | Mark an incident as requiring no action. |
+| `/remember TEXT`, `/notes [WORDS]` \* | Save a note that later sessions can see, or search the notes. |
+| `/pending`, `/approve N`, `/reject N [REASON]` \* | Review the write actions the model has proposed. They run only after approval. |
+| `/usage`, `/profile` \* | Token use and cost by role, and the models in use. |
+| `/model [ROLE] [REF]` \* | Show the model of each role, or switch one: `/model stanford:claude-opus-5-5` changes the orchestrator, and `/model subcall stanford:claude-haiku-4-5` changes another role. Switching to a paid model asks for confirmation. The conversation is kept. |
+| `/costs [DAYS]` \* | Cost per provider and model: questions, calls, tokens, total cost and average cost per question. All history by default; `/costs 7` shows the last seven days. |
+| `/models [live]` \* | The recommended models. With `live`, also every model available to the Stanford key. |
+| `/date D`, `/refresh` | Switch the test day (the conversation is kept), or refetch the day's data. |
+| `/reset`, `/quota`, `/quit` | Clear the conversation, show the remaining free-tier requests, or exit. |
+
+### Web interface
+
+`gui.py` is a [NiceGUI](https://nicegui.io) application built on the same `Agent` as the REPL. All browser tabs share
+one conversation.
+
+- **Model selection.** A selector in the header decides which model answers. A lock marks a provider whose key is
+  missing, and any `provider:id` can be typed in. Choosing a paid model opens a confirmation dialog. The model cannot
+  be changed while it is answering.
+- **Cost.** The payments button opens the cost report for the session, the last 24 hours and all time, by provider
+  and model (the same report as `/costs`).
+- **Sidebar.** The day's new failures, the incident list filtered by status, and pending actions; none of these
+  call a model. An incident card shows each test's computed and expected values, how far it exceeds the tolerance,
+  and the commit pair. It offers *Investigate code*, *Ask the agent why*, *Confirm cause* and *Dismiss*.
+- **Questions.** While the model works, each tool call appears as a line that turns from a spinner into a check mark.
+  It expands into a structured card: diffs folded by file with syntax highlighting, pull requests with their signal
+  labels, incidents with a comparison table. The *Read code* switch is the equivalent of `/code`.
+- **Answers.** The model returns its answer through the `final_answer` tool, and the interface renders it as a
+  conclusion card above the Markdown body. The card shows a summary, a confidence level, the proposed cause, the
+  decision left to a person, evidence links and a confirmation button. Code blocks longer than eight lines start
+  folded, CDash and GitHub links appear as labelled chips, and all Markdown is sanitized.
+- **Language.** The interface is in English by default; a toggle in the header switches it to Chinese, and the
+  choice is stored in `.nicegui/`. All interface strings live in `gui_i18n.py`. The model answers in the language of
+  the question. The conversation is kept on the server, so switching languages or reloading the page loses nothing.
+
+Under the hood, `Agent.ask(on_event=...)` emits the events defined in `events.py` (`ToolStart`, `ToolResult`,
+`Notice`, `Answer`). A tool may put structured data for the interface in `state["display"]`, while the model only
+sees text. Tools without a dedicated card are shown as collapsible raw text, so a new tool needs no interface work.
+
+## Performance regressions
+
+Besides PASSED → FAILED transitions, the agent analyzes performance tests that still pass but whose timers change
+level. A PELT change-point detector in [`model/`](model/README.md) does the detection; its parameters, evaluation
+and limitations are documented in [`model/MODEL_CARD.md`](model/MODEL_CARD.md). The agent aligns, investigates and
+explains its candidates.
+
+### Setting up the detector
+
+`model/` has its own dependencies (numpy, pandas, scipy and ruptures) and a separate environment:
 
 ```bash
 python3 -m venv model/.venv && model/.venv/bin/pip install -e ./model
 ```
 
-### 运行检测器，生成 agent 的输入
+### Running the detector
 
 ```bash
 .venv/bin/python perfdetect.py
 ```
 
-一条命令依次运行：
-1. `prepare-sandia-observations --mode latest`：从 sandialabs/ali-perf-data 下载 blake 最新的 `ctest-*.json`（每次用一个临时缓存，`model/` 自己的缓存保持固定版本），取计划里 9 条序列的通过的运行；
-2. `flag-performance-changes`：用 `model/config/pelt.json`（l1、c=1、min_size=7）找变化点；
-3. `perfevents.from_pelt`：每个边界转成一个 `candidate` 事件（需要证据，不是确认的回归）。
+This single command takes about eight seconds and runs three steps:
 
-结果在 `data/perf/pelt-latest.jsonl`（不提交），`data/perf/pelt-latest.json` 记录 ali-perf-data 的版本、分析截止日期和数量。整个过程约 8 秒。
+1. **`prepare-sandia-observations --mode latest`** downloads the latest Blake `ctest-*.json` files from
+   [sandialabs/ali-perf-data](https://github.com/sandialabs/ali-perf-data) and keeps the passing runs of the nine
+   planned series. Each run uses a temporary cache, so the pinned cache in `model/` is left untouched.
+2. **`flag-performance-changes`** finds change points with `model/config/pelt.json` (`l1`, `c = 1`, `min_size = 7`).
+3. **`perfevents.from_pelt`** turns every boundary into a `candidate` event: evidence still needed, not a confirmed
+   regression.
 
-**agent 默认读这个文件**；还没运行过 `perfdetect.py` 时，退回到 `perf_events/label_master.jsonl`（组员标注的 CSV 转换来的模拟输入，101 个事件）。两者不会同时读，`perf_regressions` 的输出第一行写明用的是哪一个。`--perf-events PATH` 可以指定别的输入，`python perfevents.py check` 校验格式。
+The events are written to `data/perf/pelt-latest.jsonl`. `data/perf/pelt-latest.json` records the ali-perf-data
+revision, the analysis cut-off date and the event counts.
 
-### 窗口规则（组员的 instruction）
+The agent reads this file by default. Until `perfdetect.py` has been run, it falls back to
+`perf_events/label_master.jsonl`, which holds 101 events converted from the reference labels in
+`perf_events/source/label_master.csv`. The two inputs are never mixed, and the first line of `perf_regressions` names
+the one in use. `--perf-events PATH` selects another input, and `python perfevents.py check` validates one.
 
-每个 PELT 候选：
-1. **默认窗口**：`previous_observation_date` → `estimated_change_date`，即边界两侧旧段最后一次和新段第一次运行，用这两次运行实际测试的 Albany / Trilinos commit，两个仓库分开调查（`investigate(id)`）。
-2. **证据不足时，扩展窗口**（`investigate(id, window="expanded")`，GUI 卡片上的 **Expanded window** 按钮）：真实边界可能离 PELT 的边界最多 3 次运行（选参数时用的容差），所以范围是第 i−4 到第 i+3 个观测，不跨过相邻的检测边界。它覆盖的是边界估计的不确定性，**不是统计置信区间**。在 reference 数据上，PELT 命中的 36 个标注 shift 有 34 个落在默认窗口里，36 个全部落在扩展窗口里。
-3. **扩展窗口里变化日期之后进来的 PR** 标为“仅作背景，不自动算原因”，排在最后。
-4. **拿不到实际测试的 commit 时**，用变化日期前后 5 天的 git 历史，标为近似（APPROXIMATE）。MALI 的 case 不记录 commit，用当晚其他 case 的 commit，也标为近似。
+### Investigation window policy
 
-报告里保留检测器给的 `direction` 和 `change_percent`，每个检测都写明是待证实的候选。
+For each candidate:
 
-### 对齐、分组和调查（`perfregress.py`，不用模型）
+1. **Tight window (default).** The window runs from `previous_observation_date` to `estimated_change_date`: the last
+   run of the old segment and the first run of the new one. Their tested Albany and Trilinos commits bound the range,
+   and the two repositories are investigated separately (`investigate(id)`).
+2. **Located window.** When the test failed between those two passing runs, the tight window spans the whole failing
+   stretch. Failed runs usually still record their timers. If they show a clean step and stay at the new level
+   afterwards, the agent investigates the two nights around that step instead, and says that the location rests on
+   failed runs. For example, humboldt-1-10km_cop_fro_slu_np96 failed from October 7 to November 11, 2026. The failed
+   runs narrowed its linear-solve slowdown from 137 commits to 5.
+3. **Expanded window, when the evidence is inconclusive.** Use `investigate(id, window="expanded")`, or the *Expanded
+   window* button in the interface. The true boundary may lie up to three runs from PELT's (the tolerance used for
+   model selection), so this window covers observations *i − 4* to *i + 3* and never crosses a neighboring detected
+   boundary. It reflects the uncertainty of the boundary estimate; it is **not** a statistical confidence interval.
+   On the reference labels, 34 of the 36 shifts matched by PELT fall within the tight window, and all 36 within the
+   expanded one.
+4. **Context, not cause.** Pull requests that arrived after the flagged date (or after the located step) are marked
+   as context and ranked last.
+5. **Approximate ranges.** When the tested commits are unavailable, the range comes from the git history five days
+   either side of the change date. MALI cases log no commits, so the commits of other cases from the same night are
+   used. Both kinds of range are marked `APPROXIMATE`.
 
-- **对齐**：只用通过的运行（和检测器的序列一致，失败的那几晚单独列出）；本地 ali-perf-data 没有那么新的数据时先 fetch；timer 显示名换成 json 的键（机器的 `config.json` 加上 2022–2024 报告里的旧名字）；算前后中位数和实测变化（看是否证实检测器），列出这个 case 其他 timer 的变化。前后的基线不会越过同一序列相邻的另一次变化。
-- **分组**：同一台机器、同方向、同一 commit 范围的事件合成一个性能 incident（id `P<yymmdd>-…`，kind `perf_slower` / `perf_faster` / `perf_transient`），和 failure incident 存在同一张表里，所以 `get_incident`、`investigate`、`final_answer`、`/resolve`、`/dismiss`、GUI 都能直接用。
-- **调查**：复用 failure 的 PR 证据，排序依据换成 timer 对应的代码：fill 对应 Albany evaluators、Phalanx、Sacado、Kokkos；preconditioner 对应 MueLu、FROSch（shylu）、Ifpack2；solve 对应 Belos、NOX，再加上 suspect packages。“改了 Test Value”在这里不算信号。
-- **模型**：`perf_regressions` → `get_incident(P…)` → `investigate(P…)`（必要时 `window="expanded"`）→ `perf_series`（每晚的数值和 commit）→ `show_diff` → `final_answer`。
+Reports always keep the detector's `direction` and `change_percent` beside the measured change. Every detection is
+presented as a candidate awaiting evidence.
+
+### Alignment, grouping and investigation
+
+`perfregress.py` does this work deterministically:
+
+- **Alignment.** Baselines use passing runs only, matching the detector's series. Failed nights are listed separately,
+  and their timers are used only to locate a step, as described above. Before aligning, the agent fetches
+  ali-perf-data if the local copy is older than the event. Timer display names are mapped to their JSON keys (the
+  machine's `config.json` plus the names used in the 2022–2024 reports). The agent then computes the medians before
+  and after, the measured change (and whether it confirms the detector), and how the case's other timers moved. A
+  baseline never reaches past a neighboring change in the same series.
+- **Grouping.** Events from the same machine, in the same direction and over the same commit range, form one
+  performance incident. Its id is `P<yymmdd>-…` and its kind is `perf_slower`, `perf_faster` or `perf_transient`.
+  Performance incidents share a table with failure incidents, so `get_incident`, `investigate`, `final_answer`,
+  `/resolve`, `/dismiss` and the interface handle both.
+- **Investigation.** The failure investigation's per-PR evidence is reused, ranked by the code behind each timer.
+  Fill timers point to Albany evaluators, Phalanx, Sacado and Kokkos; preconditioner timers to MueLu, FROSch (ShyLU)
+  and Ifpack2; solve timers to Belos and NOX. The detector's suspect packages are added. Edits to regression test
+  values carry no weight here.
+- **Model workflow.** `perf_regressions` → `get_incident(P…)` → `investigate(P…)` (with `window="expanded"` if
+  needed) → `perf_series` (night-by-night values and commits) → `show_diff` → `final_answer`.
 
 ```bash
-.venv/bin/python agent.py --triage --perf 2026-09-01      # 不调用模型的性能报告（从这天起的候选）
+# A deterministic performance report for candidates since 2026-09-01
+.venv/bin/python agent.py --triage --perf 2026-09-01
 ```
 
-GUI 左侧栏的 **Performance regressions** 按钮显示最新 25 个候选对应的 incident；性能 incident 的卡片显示检测器和实测的变化、两次运行和它们的 commit、timer 表，以及扩展窗口按钮。
+In the interface, the *Performance regressions* button lists the incidents of the 25 most recent candidates. A
+performance incident card shows the detector's change and the measured change, the two runs and their commits, the
+failed runs' step when there is one, and the timer table.
 
-## 模型分工与费用
+### Labeling and model selection
 
-**由用户决定用哪个模型（human in the loop）**：REPL 在没有给 `--profile` / `--model` 时，启动前列出模型让用户选（直接回车 = 免费模型）；之后随时可以用 `/model` 切换，GUI 用顶部下拉框。换成付费模型前一定先确认。模型自己没有换模型的工具。
+[`model/`](model/README.md) also contains the selection plan of representative series, the human labeling notebook,
+the final reference labels and the model-selection study that chose the detector configuration. Install it with the
+labeling extras and open `model/notebooks/Labeling.ipynb`:
 
-模型写成 `provider:id`：
-- `openrouter:anthropic/claude-sonnet-5.5`、`openrouter:nvidia/nemotron-3.5-super-vl:free`
-- `stanford:claude-opus-5-5`、`stanford:gpt-5.5`（Stanford 的模型名不带厂商前缀）
-- 不写 provider 时：带 `/` 或以 `:free` 结尾的算 OpenRouter，其余算 Stanford。
+```bash
+python -m pip install -e './model[labeling]'
+```
 
-`--profile` 为每个角色选一组模型，`-q` 和 GUI 默认 `free`：
+To flag changes in normalized observations directly:
 
-| 角色 | 用途 | free（默认） | stanford | paid | opus |
+```bash
+flag-performance-changes --input observations.csv --config model/config/pelt.json --output events.jsonl
+```
+
+The notebook downloads and prepares the public Sandia data when its input is missing. See
+[`model/README.md`](model/README.md) for the standalone download command and the input contract.
+
+## Models and cost
+
+### Choosing a model
+
+The person, not the model, decides which model runs. When neither `--profile` nor `--model` is given, the REPL lists
+the models before starting; pressing Enter selects the free default. The model can be switched at any time with
+`/model`, or with the selector in the interface. A paid model always requires confirmation, and the model has no
+tool to change models itself.
+
+### Model references
+
+Models are written as `provider:id`:
+
+- `openrouter:anthropic/claude-sonnet-5.5`, `openrouter:nvidia/nemotron-3.5-super-vl:free`
+- `stanford:claude-opus-5-5`, `stanford:gpt-5.5` (Stanford model names carry no vendor prefix)
+
+Without a provider prefix, an id that contains `/` or ends in `:free` is an OpenRouter model; any other id is a
+Stanford model.
+
+### Profiles
+
+`--profile` selects a set of models per role. One-shot questions (`-q`) and the interface default to `free`.
+
+| Role | Purpose | `free` (default) | `stanford` | `paid` | `opus` |
 |---|---|---|---|---|---|
-| orchestrator | 有记忆的会话：多轮对话 + 工具调用 | `nvidia/nemotron-3-ultra-550b-a55b:free`（备用 3.5-super-vl / lightning） | `claude-sonnet-5` | `anthropic/claude-sonnet-5.5` | `anthropic/claude-opus-5.5` |
-| subcall | 无状态：一次 system + user，输出 JSON（给嫌疑 PR 打分） | `nvidia/nemotron-3.5-super-vl:free` | `claude-haiku-4-5` | `anthropic/claude-haiku-4.5` | 同左 |
-| summarizer | 无状态：压缩旧对话 | 同 subcall | 同左 | 同左 | 同左 |
-| （不用模型） | 检测、解析、分组、commit 范围、PR 归属、yaml 定位 | — | — | — | — |
+| orchestrator | Multi-turn conversation with tool calls and memory | `nvidia/nemotron-3-ultra-550b-a55b:free` (falls back to 3.5-super-vl, then lightning) | `claude-sonnet-5` | `anthropic/claude-sonnet-5.5` | `anthropic/claude-opus-5.5` |
+| subcall | Stateless JSON call: rates suspect pull requests | `nvidia/nemotron-3.5-super-vl:free` | `claude-haiku-4-5` | `anthropic/claude-haiku-4.5` | as `paid` |
+| summarizer | Stateless call: compresses older conversation | as subcall | as subcall | as subcall | as subcall |
+| *(no model)* | Detection, parsing, grouping, commit ranges, PR attribution, test-definition lookup | — | — | — | — |
 
-**Stanford AI API Gateway**（`https://aiapi-prod.stanford.edu/v1`，兼容 OpenAI 格式）：
-- Key 来自 AI API Gateway Request 的邮件，每个 key 只能用申请时选的模型（`/models live` 查看）。
-- 响应里只有 token 数，没有费用。费用按 `llm.py` 里的 `STANFORD_PRICES` 估算，用于同一个预算上限，显示时标 "estimated"。表里没有的模型按 Opus 级的价格（$5/$25 每百万 token）算，宁可早停。
-- 没有备用模型；推理强度默认不开（对 Claude 来说会打开 extended thinking，更贵），`--effort` 会以 `reasoning_effort` 发出去。Claude 模型同样加 `cache_control`，实测缓存生效。
-- 在 Claude Code 的 sandbox 里，OpenAI SDK 连不上 OpenRouter 和 Stanford，要在 sandbox 外运行；自己的终端里没有这个问题。
+### Stanford AI API Gateway
 
-- **费用记录**：每次调用都在 `data/agent.db` 的 `llm_usage` 里记下 provider、模型、token、费用、费用是否为估算，以及属于哪个问题，所以可以按 API 比较“每个问题花多少钱”。2026-11-25 之前的记录没有问题编号，表里显示 `-`。
-- 付费模型（两个 provider 合计）有上限：每次会话 `--session-budget`（默认 $2），每个 UTC 日 `--daily-budget`（默认 $5），超过就停下并提示。每次调用都记在 `data/agent.db`。
-- 对 `anthropic/` 和 `google/gemini` 模型，system prompt 和最新的用户消息会加 `cache_control`，多轮工具调用时前缀走缓存。
-- `--model provider:id` / `--effort` 可以覆盖 orchestrator 的模型和推理强度（也可以设环境变量 `AGENT_MODEL` / `AGENT_PROFILE`）。
-- 免费额度：每分钟 20 次请求；从未充值的账户每天 50 次（充值过 ≥$10 为 1000 次）。agent 每做一轮工具调用就算一次请求。
-- 如果报 404 "data policy"，到 [openrouter.ai/settings/privacy](https://openrouter.ai/settings/privacy) 打开允许免费模型的数据选项。
+The gateway (`https://aiapi-prod.stanford.edu/v1`) is OpenAI-compatible.
 
-## 记忆（在程序里实现，模型 API 本身没有状态）
+- A key comes from the AI API Gateway request email and covers only the models chosen in the request; `/models live`
+  lists them.
+- Responses report tokens but no cost. Cost is estimated from `STANFORD_PRICES` in `llm.py`, counted against the
+  same budgets and labelled *estimated*. Models missing from that table are priced at the Opus level ($5 / $25 per
+  million input / output tokens), so the budget errs on the side of stopping early.
+- There is no fallback model. Reasoning is off unless `--effort` is given (for Claude it enables extended thinking,
+  which costs more), and the value is sent as `reasoning_effort`. Claude models receive `cache_control` here too, and
+  prompt caching is effective.
 
-1. **会话记忆**：每一步都把对话历史发给模型。超过预算（约 6 万 token）时，较早的工具结果换成短占位；还不够就让 summarizer 把最早的几轮压成摘要放进 system prompt，再从历史里删掉。
-2. **持久记忆**（`data/agent.db`）：事件及其状态/结论、人的决定、笔记、上一次会话的摘要。每次会话开始时把摘要放进 system prompt，所以新会话知道之前查到了什么、决定了什么；同一个 commit 范围的调查结果会被缓存复用。
-3. **笔记**：模型可以调用 `remember` / `recall`，用户可以用 `/remember` / `/notes`。
+### Budgets and cost accounting
 
-**旧证据与过期**：证据版本 = `failparse.PARSER_VERSION` + `investigate.INVESTIGATE_VERSION`（例如 `p2.i2`）。
-- 会话内：派生证据类工具（`investigate`、`get_incident` 等）的结果会记下产生时的版本，版本变化时在历史里替换成 `[expired ...]`；同一个调用在后面的问题里再次执行时，旧结果替换成 `[superseded ...]`。
-- 持久记忆：会话摘要和事件结论都记下版本，版本不一致时在 system prompt 里标为 STALE。会话摘要由 summarizer 模型写成，可能有错（曾经编造过测试 id），所以一律标注"未经核实，id 和数字要用工具重新核对"。
+- Paid models, across both providers, are capped per session (`--session-budget`, $2 by default) and per UTC day
+  (`--daily-budget`, $5 by default). Reaching a cap stops the run with a message.
+- Every call is recorded in the `llm_usage` table of `data/agent.db`: provider, model, tokens, cost, whether the cost
+  is estimated, and the question it belongs to. Providers can therefore be compared by cost per question. Calls made
+  before 2026-11-25 carry no question id and appear as `-`.
+- For `anthropic/` and `google/gemini` models, the system prompt and the latest user message carry `cache_control`,
+  so the shared prefix is served from the cache across tool rounds.
 
-## 结构
+### OpenRouter free tier
 
-| 文件 | 作用 |
+Free models allow 20 requests per minute. Accounts that have never bought credits are limited to 50 requests per
+day; after a purchase of at least $10 the limit is 1,000. Each tool round of a question counts as one request.
+
+## Memory
+
+Model APIs are stateless; memory is implemented by the agent.
+
+1. **Conversation memory.** The history is sent with every step. Beyond a budget of about 60,000 tokens, older tool
+   results are replaced with short placeholders. If that is not enough, the summarizer condenses the earliest turns
+   into the system prompt and removes them from the history.
+2. **Persistent memory** (`data/agent.db`). This holds incidents with their status and conclusions, human decisions,
+   notes and the summary of the previous session. The summary is placed in the system prompt when a session starts, so
+   each new session knows what was found and decided before. Investigations are cached per commit range.
+3. **Notes.** The model can call `remember` and `recall`; users have `/remember` and `/notes`.
+
+**Evidence freshness.** The evidence version combines `failparse.PARSER_VERSION` and
+`investigate.INVESTIGATE_VERSION` (for example `p2.i4`).
+
+- *Within a session*, results of derived-evidence tools such as `investigate` and `get_incident` record the version
+  that produced them. When the version changes, they are replaced in the history with `[expired …]`. When a later
+  question repeats the same call, the earlier result becomes `[superseded …]`.
+- *Across sessions*, session summaries and incident conclusions record their version and are marked `STALE` in the
+  system prompt when it no longer matches. Session summaries are written by a model and may be wrong; they are always
+  presented as unverified, with ids and figures to be checked again with tools.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    cdash[("CDash<br/>my.cdash.org")] --> snap["snapshot.py<br/>daily snapshot"]
+    snap --> reg["history.py · regress.py<br/>PASSED → FAILED"]
+    data[("ali-perf-data")] --> det["model/ · perfdetect.py<br/>PELT candidates"]
+    det --> pr["perfregress.py<br/>align · group"]
+    reg --> store[("Incidents<br/>data/agent.db")]
+    pr --> store
+    store --> inv["investigate.py<br/>commits · PRs · signals"]
+    repos[("Albany · Trilinos<br/>ali-perf-tests")] --> inv
+    inv --> agent["agent.py<br/>tool-calling loop"]
+    agent --> ui["REPL · web interface"]
+    ui --> person(("Human<br/>decision"))
+```
+
+| Module | Responsibility |
 |---|---|
-| `cdash_client.py` | CDash GraphQL 客户端（只读）；`cdash_time` 修正 CDash 时间戳（见下） |
-| `snapshot.py` | 抓取某个测试日的全部数据，缓存到 `data/Albany/<date>/`（schema v2） |
-| `daydata.py` | 单日查询，给模型的紧凑文本；`build_triage` 一次给出一个 build 的摘要、与上一次运行的差别、configure 问题、编译错误和按原因分组的失败测试 |
-| `failparse.py` | 确定性解析：回归比较行、response 值、banner / configure 里的 commit、失败分类 |
-| `history.py` | 多日数据：每个 (site, build, test) 每天一个 Run；合并同一 build 里的重复提交；按优先级确定每个测试的 commit；每天的解析结果缓存在 `extracts.json` |
-| `regress.py` | PASSED → FAILED 检测、上次通过的值、之后几天的稳定性、事件分组 |
-| `repos.py` | 本地 partial clone（`data/repos/`）、commit → PR 归属、带缓存的 GitHub API |
-| `perfdata.py` | 从 ali-perf-data 读性能测试的完整日志（CDash 上被截断的值），commit 对不上就不用 |
-| `perfdetect.py` | 一条命令运行 `model/` 的下载器和 PELT，再转换成 agent 的输入 `data/perf/pelt-latest.jsonl` |
-| `perfevents.py` | 检测器 → agent 的交接格式 `perf-event/1`（JSONL）：PELT 候选的转换（窗口规则）、`label_master.csv` 转换、默认输入、校验 |
-| `perfseries.py` | ali-perf-data 每晚的 `ctest-*.json` 计时序列：机器、timer 名对应、commit，按需批量下载，数据不够新时 fetch |
-| `perfregress.py` | 性能事件的对齐（只用通过的运行）、分组成 `P…` incident、按窗口规则调查（默认 / 扩展 / 前后 5 天）和渲染 |
-| `model/` | 组员的检测器组件（标注 notebook、Sandia 数据下载、PELT、model selection），有自己的依赖 |
-| `tools_perf.py` | 工具 `perf_regressions`、`perf_series`；旧版本对齐的 incident 读取时自动重新对齐 |
-| `testdefs.py` | 找到定义测试的 yaml（ali-perf-tests 或 Albany）并解析 `Regression For Response`（逐行解析，为以后的 rebless 做准备） |
-| `investigate.py` | 一个事件的证据包：每个仓库的 PR 单元、文件、信号和排序；可选的子调用打分 |
-| `store.py` | SQLite 持久状态：事件、调查缓存、笔记、会话、决定、待批准操作、用量、HTTP 缓存 |
-| `llm.py` | 按角色路由模型、预算上限、缓存、无状态 JSON 调用 |
-| `events.py` | `Agent.ask` 发出的事件，以及 `final_answer` 的字段 |
-| `gui.py`、`gui_render.py`、`gui_i18n.py` | NiceGUI 界面；各种卡片和 Markdown 兜底渲染；中英文界面字符串 |
-| `memory.py` | 会话压缩、持久记忆摘要、会话结束时的总结 |
-| `tools.py` / `tools_triage.py` | 单日工具 / 分诊工具（`@tool`，带权限等级 read / fetch / memory / write） |
-| `agent.py` | 工具调用循环、写操作审批门、命令行和 REPL |
+| `cdash_client.py` | Read-only CDash GraphQL client; `cdash_time` corrects CDash timestamps (see [Known data issues](#known-data-issues)). |
+| `snapshot.py` | Fetches every build and test of a test day and caches it under `data/Albany/<date>/` (schema v2). |
+| `daydata.py` | Single-day queries and compact text for the model. `build_triage` summarizes one build: changes since its previous run, configure problems, compile errors, and failing tests grouped by cause. |
+| `failparse.py` | Deterministic parsing of regression comparisons, response values, commits in banners and configure logs, and failure classes. |
+| `history.py` | Multi-day data: one run per site, build, test and day. It merges duplicate submissions within a build, resolves each test's commits by priority, and caches each day's parse in `extracts.json`. |
+| `regress.py` | PASSED → FAILED detection, last passing values, stability on later days, and incident grouping. |
+| `repos.py` | Local partial clones (`data/repos/`), commit-to-PR attribution, and a cached GitHub API client. |
+| `perfdata.py` | Full logs of performance tests from ali-perf-data, recovering values that CDash truncates. A log is used only when its commits match. |
+| `perfdetect.py` | Runs the `model/` downloader and PELT in one command and converts the result into `data/perf/pelt-latest.jsonl`. |
+| `perfevents.py` | The `perf-event/1` (JSONL) contract from detector to agent: conversion of PELT candidates under the window policy, conversion of `label_master.csv`, default input, validation. |
+| `perfseries.py` | Nightly timer series from ali-perf-data `ctest-*.json`: machines, timer-name mapping and commits, with batched on-demand downloads and a fetch when the data is behind. |
+| `perfregress.py` | Alignment of performance events, failed-run step location, grouping into `P…` incidents, investigation by window (tight, located, expanded, fallback), and rendering. |
+| `model/` | The detector component: labeling notebook, Sandia data download, PELT and model selection, with its own dependencies. |
+| `tools_perf.py` | The `perf_regressions` and `perf_series` tools; incidents aligned by an older version are re-aligned when read. |
+| `testdefs.py` | Locates the YAML that defines a test (ali-perf-tests or Albany) and parses `Regression For Response` line by line, in preparation for reblessing. |
+| `investigate.py` | The evidence bundle of an incident: pull-request units per repository, files, signals and ranking, with an optional sub-call rating. |
+| `store.py` | Persistent SQLite state: incidents, investigation cache, notes, sessions, decisions, pending actions, usage and HTTP cache. |
+| `llm.py` | Model routing by role and provider, budgets, prompt caching, retries and stateless JSON calls. |
+| `events.py` | The events emitted by `Agent.ask` and the fields of `final_answer`. |
+| `gui.py`, `gui_render.py`, `gui_i18n.py` | The NiceGUI interface, its cards and Markdown fallback, and its English and Chinese strings. |
+| `memory.py` | Conversation compaction, the persistent-memory digest, and end-of-session summaries. |
+| `tools.py`, `tools_triage.py` | Single-day and triage tools, declared with `@tool` and a permission level (`read`, `fetch`, `memory` or `write`). |
+| `agent.py` | The tool-calling loop, the approval gate for write actions, the command line and the REPL. |
+| `demo_reset.py` | Clears conclusions, decisions, notes and session summaries in `data/agent.db` before recording a demonstration. |
 
-新增工具：在 `tools.py` 或 `tools_triage.py` 里写一个带类型标注和 docstring（含 `Args:`）的函数，加上 `@tool`（或 `@tool(level="fetch")`），放进返回列表即可。`level="write"` 的工具不会被模型直接执行，只会生成一条待批准的操作，需要人在 REPL 里 `/approve N`。
+## Data sources and provenance
 
-## 数据来源与关联方式
+- **CDash.** Daily builds, tests, outputs and configure logs. Test day *D* runs from 21:00 US Eastern on *D − 1* to
+  21:00 on *D*, matching `date=D` on the CDash website.
+- **Tested commits.** The test's own Albany banner is preferred. Next comes the majority among tests submitted together
+  (a consecutive run of test ids within one build), then the build's configure log (`ALBANY_GIT_COMMIT_ID`,
+  `Trilinos_GIT_COMMIT_ID`). Trilinos is tracked on `develop`, Albany on `master`.
+- **ali-perf-tests.** The YAML inputs of the performance tests. The nightly job runs `git pull` before testing but
+  does not record the commit, so it is inferred as the last commit on `master` before the run started.
+- **ali-perf-data.** Complete `LastTest_<stamp>.log.bz2` logs, whose names match the CDash build stamp, and the nightly
+  `ctest-*.json` timer files. A log is used only when its commits agree with CDash.
+- **Pull-request attribution.** The agent tries three sources in order:
+  - merge and squash commit messages;
+  - the GitHub API `commits/{sha}/pulls` (cached);
+  - offline, a match of author email, author time and title against `refs/pull/*/head`. This finds pull requests
+    merged by rebase, such as Albany #1222.
 
-- **CDash**：每天的 build / test / 输出 / configure 日志。测试日 D = D-1 21:00 到 D 21:00（美东），与 CDash 网页 `date=D` 一致。
-- **测试的 commit**：优先用测试自己的 Albany banner，其次同一次提交（同一 build 里 test id 连续的一批）的多数票，再其次 build 的 configure 日志（`ALBANY_GIT_COMMIT_ID`、`Trilinos_GIT_COMMIT_ID`）。Trilinos 用 develop 分支，Albany 用 master。
-- **ali-perf-tests**：性能测试的 yaml。nightly 在开始跑之前 `git pull`，commit 不会被记录，所以用"run 开始时间之前 master 上最后一个 commit"推断。
-- **ali-perf-data**：性能测试的完整 `LastTest_<stamp>.log.bz2`，文件名对应 CDash build 的 stamp；只有当日志里的 commit 与 CDash 一致时才使用。
-- **PR 归属**：merge / squash 提交信息 → GitHub API `commits/{sha}/pulls`（有缓存）→ 离线时用（作者邮箱、作者时间、标题）匹配 `refs/pull/*/head`（能找到像 Albany #1222 这样 rebase 合入的 PR）。
+## Known data issues
 
-## 已知的数据问题（已处理）
+These issues are handled by the agent:
 
-- CDash GraphQL 返回的时间其实是 UTC，却标成了 `-04:00`（已用 index API 的 epoch 和 CTest 自己的 "Start testing: 03:01 MDT" 核对）。`cdash_time()` 会去掉这个错误的偏移；按天归属在本地用修正后的时间判断。
-- CTest 把**通过**的测试输出截到 1024 字节：Albany 自己的测试大多仍保留 response 值；性能测试没有，要从 ali-perf-data 取。
-- GraphQL 的 `buildErrors` 按提交顺序混着返回 error 和 warning：frontier 的 MALI build 前 20 条全是 CMake 警告，真正的编译错误一条都没取到。现在快照分开取（`build_error_samples` 只放 error，`build_warning_samples` 放前 5 条 warning）。旧快照没有重抓：缓存里的 error 少于 build 报告的数量时，`build_triage` 会到 CDash 补取，离线时会说明缺了几条。
-- 数据不完整时明确说出来：快照在当天结果定下来之前抓的，或者一个 build 都没有（例如 10-18 是在 10-17 抓的），工具结果开头会加 `Data warning`；`new_failures` 遇到没有数据的日期会报错，不再显示"No new failures"；测试输出没缓存时会注明，不会当成空输出。
-- 同一个 build 里可能有同一个测试的多次提交（例如 pm-gpu 先 NOT_RUN 后 FAILED）：取 id 最大且不是 NOT_RUN 的那一次。
-- `corePDEs_SteadyHeat2D_RegressFail` 是故意失败的测试（PASSED，但输出里有 `!=`），只有 FAILED 的测试才会被当成数值失败。
-- 比较的判定与 Albany 源码一致（`RegressionTests::scaledCompare`）：只有 |差| 同时超过 abs tol 和 rel tol ×（两数绝对值的平均）时才算失败；报告里同时给出两个超出倍数。
+- **CDash time zone.** CDash GraphQL reports times that are UTC but labelled `-04:00`. This was verified against the
+  index API's epoch and CTest's own "Start testing: 03:01 MDT". `cdash_time()` removes the incorrect offset, and day
+  boundaries are evaluated on the corrected time.
+- **Truncated output.** CTest truncates the output of passing tests to 1,024 bytes. Albany's own tests mostly keep
+  their response values; performance tests do not, so their values come from ali-perf-data.
+- **Errors mixed with warnings.** GraphQL `buildErrors` returns errors and warnings interleaved in submission order.
+  For the MALI build on Frontier, the first 20 entries were all CMake warnings, and no compile error was retrieved.
+  - Snapshots now fetch them separately: `build_error_samples` holds errors only, and `build_warning_samples` holds the
+    first five warnings.
+  - Older snapshots were not refetched. When a cached snapshot has fewer errors than the build reports,
+    `build_triage` fetches the rest from CDash, and offline it states how many are missing.
+- **Incomplete data is reported, never hidden.**
+  - If a snapshot was taken before the day's results were final, or a day has no builds (for example, 10-18 was
+    captured on 10-17), tool results begin with `Data warning`.
+  - `new_failures` reports an error for a day without data instead of "No new failures".
+  - Uncached test output is marked as such rather than shown as empty.
+- **Duplicate submissions.** One build may submit the same test more than once (on pm-gpu, NOT_RUN and then FAILED).
+  The submission with the highest id that is not NOT_RUN is used.
+- **Tests designed to fail.** `corePDEs_SteadyHeat2D_RegressFail` passes by design while its output contains `!=`.
+  Only FAILED tests are treated as numerical failures.
+- **Tolerance semantics.** Comparisons follow Albany's `RegressionTests::scaledCompare`. A value fails only when the
+  absolute difference exceeds both the absolute tolerance and the relative tolerance times the mean magnitude of the
+  two values. Reports give both ratios.
 
-## 限制
+## Development
 
-- agent 不能重新编译或运行测试，给出的是带证据的嫌疑排序和解释，最终由人确认（必要时 `git bisect`）。
-- 更新参考值（rebless）和开 PR 的工具还没有实现；审批门和测试定义定位已经就绪。
-- 机器环境的变化（module、驱动、MPI）不在 git 里，只能通过"commit 没变"、configure / 编译器信息间接判断。
+### Running the tests
 
+```bash
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/pytest -q tests
+```
 
-## Labeling and selected PELT model
+The suite runs offline against trimmed real data in `tests/fixtures/`. Tests that need git repositories are skipped
+when `data/repos/` is absent. The detector component has its own suite, run from `model/` in its environment:
 
-The standalone [model component](model/README.md) contains the representative-series
-selection plan, human labeling notebook, final reference labels, and selected offline
-PELT detector. See [model/MODEL_CARD.md](model/MODEL_CARD.md) for the selected
-parameters, evaluation results, and limitations.
+```bash
+cd model && .venv/bin/python -m unittest discover -s tests -v
+```
 
-Install from the repository root with `python -m pip install -e './model[labeling]'`.
-Open `model/notebooks/Labeling.ipynb` for labeling, or use
-`flag-performance-changes --input observations.csv --config model/config/pelt.json --output events.jsonl`
-to flag changes in normalized observations. The labeling notebook automatically downloads and prepares public Sandia data when
-its input is missing; see model/README.md for the standalone download command. The detector currently emits its own candidate schema; it is not yet
-connected to the agent's `perf-event/1` input or investigation flow.
+### Adding a tool
+
+Write a function with type annotations and a docstring (including an `Args:` section) in `tools.py` or
+`tools_triage.py`. Decorate it with `@tool`, or with `@tool(level="fetch")` for network access, and add it to the
+returned list. A tool declared with `level="write"` is never run by the model directly: each call becomes a pending
+action that a person must approve with `/approve N`.
+
+### Troubleshooting
+
+- **OpenRouter returns 404 "data policy".** Enable the data-sharing option for free models at
+  [openrouter.ai/settings/privacy](https://openrouter.ai/settings/privacy).
+- **Long answers stop with timeouts.** On a large context, a provider can stay silent for longer than the default
+  60 seconds. Raise `AGENT_LLM_TIMEOUT_S`, and `AGENT_LLM_REQUEST_LIMIT_S` if needed.
+- **Connection errors in restricted environments.** The OpenAI SDK needs outbound HTTPS to the provider. In sandboxes
+  that block it, such as some coding-assistant sandboxes, run the agent outside the sandbox.
+
+## Limitations and roadmap
+
+- The agent does not rebuild or rerun tests. It ranks suspects and explains them with evidence; a person confirms
+  the cause, with `git bisect` if necessary.
+- Updating reference values ("reblessing") and opening pull requests are not implemented yet. The approval gate and
+  the test-definition locator they will build on are already in place.
+- Changes to the machine environment (modules, drivers, MPI) are not in git. They can only be inferred indirectly,
+  from unchanged commits or from configure and compiler information.
+
+## Acknowledgments
+
+This project was developed in Stanford ICME's CME 290 (Xplore) program, with mentorship from Sandia National
+Laboratories. It builds on the public [Albany](https://github.com/sandialabs/Albany),
+[Trilinos](https://github.com/trilinos/Trilinos), [ali-perf-tests](https://github.com/sandialabs/ali-perf-tests) and
+[ali-perf-data](https://github.com/sandialabs/ali-perf-data) repositories and on the Albany dashboard at
+[my.cdash.org](https://my.cdash.org/index.php?project=Albany).
+
+## License
+
+This repository does not yet include a license. Until one is added, please contact the authors before reusing the
+code.
